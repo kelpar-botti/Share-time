@@ -1,5 +1,6 @@
 import "server-only";
 import { randomBytes } from "crypto";
+import type { DocumentSnapshot, QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { getDb } from "./firebase-admin";
 import { addDays, crossesMidnight, timeToMinutes, toAbsoluteMinutes } from "./date";
 import type { Booking, BookingSource, BookingStatus } from "./types";
@@ -21,7 +22,7 @@ function generateToken(): string {
 }
 
 function docToBooking(
-  doc: FirebaseFirestore.QueryDocumentSnapshot | FirebaseFirestore.DocumentSnapshot
+  doc: QueryDocumentSnapshot | DocumentSnapshot
 ): Booking {
   const data = doc.data()!;
   return {

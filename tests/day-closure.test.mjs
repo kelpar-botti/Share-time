@@ -81,65 +81,60 @@ function setup() {
     bookings: load(path.join(root, 'src/lib/bookings.ts')),
   };
 }
-const proposal = (overrides = {}) => ({ id: 'line_confirmation_1', dates: ['2026-10-20'], summary: '友人との予定', evidence: '20日に行こう → 了解', source: 'line', confidence: 'high', ...overrides });
 const request = (overrides = {}) => ({ date: '2026-10-20', startTime: '13:00', endTime: '14:00', name: 'Visitor', email: '', message: 'meeting', title: '', titlePublicAllowed: false, ...overrides });
+const bookingRecords = env => [...env.records].filter(([key]) => key.startsWith('bookings/'));
 
-test('proposal creation and dismissal never close dates; dismiss is idempotent and owner-scoped', async () => {
+test('manual close and reopen preserve bookings and retries do not change state', async () => {
+  const env = setup(); await env.bookings.createBookingRequest(request());
+  const before = structuredClone(bookingRecords(env));
+  const result = await env.service.setDatesClosed(['2026-10-22', '2026-10-20', '2026-10-20'], true);
+  assert.deepEqual(result.dates, ['2026-10-20', '2026-10-22']);
+  assert.equal(result.changed, true); assert.equal(result.existingBookingCount, 1);
+  assert.equal((await env.service.getDayAvailability('2026-10-20')).closed, true);
+  assert.equal((await env.service.getDayAvailability('2026-10-21')).closed, false);
+  assert.deepEqual(bookingRecords(env), before);
+  const closedState = structuredClone([...env.records]);
+  assert.equal((await env.service.setDatesClosed(['2026-10-20', '2026-10-22'], true)).changed, false);
+  assert.deepEqual([...env.records], closedState);
+  assert.equal((await env.service.setDatesClosed(['2026-10-20'], false)).changed, true);
+  assert.equal((await env.service.getDayAvailability('2026-10-20')).closed, false);
+  assert.equal((await env.service.getDayAvailability('2026-10-22')).closed, true);
+  assert.deepEqual(bookingRecords(env), before);
+  const reopenedState = structuredClone([...env.records]);
+  assert.equal((await env.service.setDatesClosed(['2026-10-20'], false)).changed, false);
+  assert.deepEqual([...env.records], reopenedState);
+  await env.bookings.createBookingRequest(request({ startTime: '15:00', endTime: '16:00' }));
+});
+
+test('existing closed days still block visitors and can be reopened manually', async () => {
   const env = setup();
-  const item = await env.service.createSuggestion(proposal());
-  assert.equal(item.status, 'pending');
-  assert.equal((await env.service.getDayAvailability('2026-10-20')).closed, false);
-  const rejected = await env.service.dismissSuggestion(item.id);
-  assert.equal(rejected.changed, true);
-  assert.equal((await env.service.dismissSuggestion(item.id)).changed, false);
-  assert.equal((await env.service.getDayAvailability('2026-10-20')).closed, false);
-  const otherOwner = closure.createClosureService({ db: env.db, ownerEmail: 'other@example.test' });
-  await assert.rejects(otherOwner.getSuggestion(item.id), { code: 'not_found' });
-  assert.deepEqual(await otherOwner.listSuggestions(), []);
-  await assert.rejects(env.service.acceptSuggestion(item.id), { code: 'already_handled' });
-});
-
-test('owner can edit selected dates before confirmation; retry preserves accepted decision', async () => {
-  const env = setup(); const item = await env.service.createSuggestion(proposal());
-  const accepted = await env.service.acceptSuggestion(item.id, ['2026-10-21', '2026-10-22', '2026-10-21']);
-  assert.equal(accepted.changed, true);
-  assert.deepEqual(accepted.suggestion.acceptedDates, ['2026-10-21', '2026-10-22']);
-  assert.equal((await env.service.getDayAvailability('2026-10-20')).closed, false);
-  assert.equal((await env.service.getDayAvailability('2026-10-21')).closed, true);
-  const before = structuredClone([...env.records]);
-  assert.equal((await env.service.acceptSuggestion(item.id, ['2026-10-22', '2026-10-21'])).changed, false);
-  assert.equal((await env.service.acceptSuggestion(item.id)).changed, false);
-  assert.deepEqual([...env.records], before);
-  await assert.rejects(env.service.acceptSuggestion(item.id, ['2026-10-23']), { code: 'already_handled' });
-  await assert.rejects(env.service.dismissSuggestion(item.id), { code: 'already_handled' });
-  const duplicate = await env.service.createSuggestion(proposal({ summary: 'different retry text' }));
-  assert.equal(duplicate.status, 'accepted');
-});
-
-test('direct visitor creation is refused on a closed date, even without form availability precheck', async () => {
-  const env = setup(); await env.service.createSuggestion(proposal()); await env.service.acceptSuggestion('line_confirmation_1');
+  env.records.set('dayAvailability/2026-10-20', { date: '2026-10-20', closed: true, revision: 7, privateAudit: 'historical detail' });
   await assert.rejects(env.bookings.createBookingRequest(request()), { code: 'closed' });
-  assert.equal([...env.records.keys()].filter(key => key.startsWith('bookings/')).length, 0);
+  await env.service.setDatesClosed(['2026-10-20'], false);
+  await env.bookings.createBookingRequest(request());
+});
+
+test('direct visitor creation is refused on a closed date without a form precheck', async () => {
+  const env = setup(); await env.service.setDatesClosed(['2026-10-20'], true);
+  await assert.rejects(env.bookings.createBookingRequest(request()), { code: 'closed' });
+  assert.equal(bookingRecords(env).length, 0);
   await env.bookings.createBookingRequest(request({ date: '2026-10-21' }));
   assert.equal(await env.bookings.isRangeAvailable('2026-10-20', '01:00', '02:00'), false);
 });
 
-test('actual occupied dates include overnight time but exclude midnight end', async () => {
+test('occupied dates include overnight time but exclude a midnight end', async () => {
   assert.deepEqual(closure.occupiedDates(request({ startTime: '23:30', endTime: '00:30' })), ['2026-10-20', '2026-10-21']);
   assert.deepEqual(closure.occupiedDates(request({ startTime: '23:30', endTime: '00:00' })), ['2026-10-20']);
-  const env = setup(); await env.service.createSuggestion(proposal({ dates: ['2026-10-21'] })); await env.service.acceptSuggestion('line_confirmation_1');
+  const env = setup(); await env.service.setDatesClosed(['2026-10-21'], true);
   await assert.rejects(env.bookings.createBookingRequest(request({ startTime: '23:30', endTime: '00:30' })), { code: 'closed' });
   await env.bookings.createBookingRequest(request({ startTime: '23:30', endTime: '00:00' }));
 });
 
 test('existing pending reservations remain approvable; new time changes cannot bypass closure', async () => {
   const env = setup(); const booking = await env.bookings.createBookingRequest(request());
-  await env.service.createSuggestion(proposal());
-  const accepted = await env.service.acceptSuggestion('line_confirmation_1');
-  assert.equal(accepted.existingBookingCount, 1);
+  assert.equal((await env.service.setDatesClosed(['2026-10-20'], true)).existingBookingCount, 1);
   assert.equal(env.records.get(`bookings/${booking.id}`).status, 'pending');
-  const response = await env.bookings.respondToBookingByToken(booking.id, booking.approveToken, 'approve');
-  assert.equal(response.ok, true);
+  assert.equal((await env.bookings.respondToBookingByToken(booking.id, booking.approveToken, 'approve')).ok, true);
   assert.equal(env.records.get(`bookings/${booking.id}`).status, 'approved');
   const result = await env.bookings.updateBookingTimeByToken(booking.id, booking.titleToken, '13:00', '15:00');
   assert.equal(result.ok, false); assert.equal(result.reason, 'taken');
@@ -148,10 +143,10 @@ test('existing pending reservations remain approvable; new time changes cannot b
   await assert.rejects(env.bookings.setBookingStatus(booking.id, 'approved'), { code: 'closed' });
 });
 
-test('closed next date refuses overnight resize; midnight end preserves actual prior day range', async () => {
+test('closed next date refuses overnight resize but permits midnight end', async () => {
   const env = setup(); const booking = await env.bookings.createBookingRequest(request({ startTime: '22:00', endTime: '23:00' }));
   await env.bookings.setBookingStatus(booking.id, 'approved');
-  await env.service.createSuggestion(proposal({ dates: ['2026-10-21'] })); await env.service.acceptSuggestion('line_confirmation_1');
+  await env.service.setDatesClosed(['2026-10-21'], true);
   assert.equal((await env.bookings.updateBookingTimeByToken(booking.id, booking.titleToken, '22:00', '00:30')).ok, false);
   assert.equal((await env.bookings.updateBookingTimeByToken(booking.id, booking.titleToken, '22:00', '00:00')).ok, true);
 });
@@ -160,16 +155,15 @@ test('booking transaction retries and refuses when date closes between guard rea
   const env = setup(); let injected = false;
   env.db.beforeCommit = writes => {
     if (!injected && writes.some(write => write.ref.path.startsWith('bookings/'))) {
-      injected = true; env.records.set('dayAvailability/2026-10-20', { date: '2026-10-20', closed: true, proposalIds: ['racing_confirmation'], revision: 1 });
+      injected = true; env.records.set('dayAvailability/2026-10-20', { date: '2026-10-20', closed: true, revision: 1 });
     }
   };
   await assert.rejects(env.bookings.createBookingRequest(request()), { code: 'closed' });
-  assert.equal(env.attempts, 2);
-  assert.equal([...env.records.keys()].filter(key => key.startsWith('bookings/')).length, 0);
+  assert.equal(env.attempts, 2); assert.equal(bookingRecords(env).length, 0);
 });
 
-test('confirmation retries around competing visitor write and counts preserved booking', async () => {
-  const env = setup(); await env.service.createSuggestion(proposal()); let injected = false;
+test('manual closure retries around visitor write and counts the preserved booking', async () => {
+  const env = setup(); let injected = false;
   env.db.beforeCommit = writes => {
     if (!injected && writes.some(write => write.ref.path === 'dayAvailability/2026-10-20')) {
       injected = true;
@@ -177,19 +171,10 @@ test('confirmation retries around competing visitor write and counts preserved b
       env.records.set('bookings/racing_booking', { ...request(), status: 'pending', source: 'visitor' });
     }
   };
-  const result = await env.service.acceptSuggestion('line_confirmation_1');
-  assert.equal(result.existingBookingCount, 1);
+  const result = await env.service.setDatesClosed(['2026-10-20'], true);
+  assert.equal(env.attempts, 2); assert.equal(result.existingBookingCount, 1);
   assert.equal(env.records.get('bookings/racing_booking').status, 'pending');
   assert.equal(env.records.get('dayAvailability/2026-10-20').closed, true);
-});
-
-test('simultaneous proposals for the same date both persist their reason without reopening', async () => {
-  const env = setup();
-  await env.service.createSuggestion(proposal({ id: 'first' }));
-  await env.service.createSuggestion(proposal({ id: 'second', source: 'discord' }));
-  const results = await Promise.all([env.service.acceptSuggestion('first'), env.service.acceptSuggestion('second')]);
-  assert.ok(results.every(result => result.changed));
-  assert.deepEqual(env.records.get('dayAvailability/2026-10-20').proposalIds.sort(), ['first', 'second']);
 });
 
 test('two concurrent visitor requests cannot claim overlapping ranges', async () => {
@@ -198,76 +183,38 @@ test('two concurrent visitor requests cannot claim overlapping ranges', async ()
   assert.equal(results.find(result => result.status === 'rejected').reason.code, 'taken');
 });
 
-test('malformed, impossible, past and over-horizon dates cannot close any calendar day', async () => {
+test('invalid dates or state reject the entire manual operation without writes', async () => {
   const env = setup();
-  for (const dates of [['2026-02-30'], ['2026-13-01'], ['../bad']]) await assert.rejects(env.service.createSuggestion(proposal({ dates })), { code: 'invalid_date' });
-  await env.service.createSuggestion(proposal({ dates: [] }));
-  for (const dates of [[], ['2026-10-14'], ['2027-10-16']]) await assert.rejects(env.service.acceptSuggestion('line_confirmation_1', dates), { code: 'invalid_dates' });
-  assert.equal([...env.records.keys()].filter(key => key.startsWith('dayAvailability/')).length, 0);
+  for (const dates of [['2026-10-20', '2026-02-30'], ['2026-13-01'], ['../bad']]) await assert.rejects(env.service.setDatesClosed(dates, true), { code: 'invalid_date' });
+  for (const dates of [[], ['2026-10-14'], ['2027-10-16'], Array(32).fill('2026-10-20')]) await assert.rejects(env.service.setDatesClosed(dates, true), { code: 'invalid_dates' });
+  for (const state of ['true', 1, null, undefined]) await assert.rejects(env.service.setDatesClosed(['2026-10-20'], state));
+  assert.deepEqual([...env.records], []);
 });
 
-test('public availability exposes only date and closed status, never conversation/owner data', async () => {
-  const env = setup(); await env.service.createSuggestion(proposal()); await env.service.acceptSuggestion('line_confirmation_1');
+test('manual date boundary uses Japan time and permits the final supported day', async () => {
+  const env = setup();
+  const atMidnight = closure.createClosureService({ db: env.db, ownerEmail: 'owner@example.test', clock: () => '2026-10-15T15:00:00Z' });
+  await assert.rejects(atMidnight.setDatesClosed(['2026-10-15'], true), { code: 'invalid_dates' });
+  await atMidnight.setDatesClosed(['2026-10-16', '2027-10-16'], true);
+  assert.equal((await atMidnight.getDayAvailability('2027-10-16')).closed, true);
+});
+
+test('closure counts active overnight bookings and changes no bookings', async () => {
+  const env = setup();
+  env.records.set('bookings/overnight', { ...request({ date: '2026-10-19', startTime: '23:30', endTime: '00:30' }), status: 'approved' });
+  env.records.set('bookings/midnight', { ...request({ date: '2026-10-19', startTime: '22:00', endTime: '00:00' }), status: 'pending' });
+  env.records.set('bookings/cancelled', { ...request(), status: 'cancelled' });
+  const before = structuredClone(bookingRecords(env));
+  assert.equal((await env.service.setDatesClosed(['2026-10-20'], true)).existingBookingCount, 1);
+  assert.deepEqual(bookingRecords(env), before);
+});
+
+test('public availability exposes only date and closed status; closed list respects range', async () => {
+  const env = setup();
+  env.records.set('dayAvailability/2026-10-20', { date: '2026-10-20', closed: true, privateAudit: 'owner detail', revision: 3 });
+  env.records.set('dayAvailability/2026-10-22', { date: '2026-10-22', closed: true });
   assert.deepEqual(await closure.getDayAvailabilityRange(env.db, '2026-10-19', '2026-10-21'), [
     { date: '2026-10-19', closed: false }, { date: '2026-10-20', closed: true }, { date: '2026-10-21', closed: false },
   ]);
-});
-
-test('conversation invalidation is owner scoped, monotonic and only dismisses pending older context', async () => {
-  const env = setup(); const conversationKey = 'a'.repeat(64);
-  const contextTimestamp = '2026-10-15T00:00:00Z';
-  await env.service.createSuggestion(proposal({ id: 'old_pending', conversationKey, contextTimestamp }));
-  await env.service.createSuggestion(proposal({ id: 'accepted', conversationKey, contextTimestamp }));
-  await env.service.acceptSuggestion('accepted');
-  await env.service.createSuggestion(proposal({ id: 'newer_pending', conversationKey, contextTimestamp: '2026-10-15T00:03:00Z' }));
-  const other = closure.createClosureService({ db: env.db, ownerEmail: 'other@example.test', clock: () => '2026-10-15T00:00:00Z' });
-  await other.createSuggestion(proposal({ id: 'other_owner', conversationKey, contextTimestamp }));
-  assert.deepEqual(await env.service.supersedePendingConversation(conversationKey, '2026-10-15T00:02:00Z'), { changed: 1 });
-  assert.equal((await env.service.getSuggestion('old_pending')).dismissReason, 'conversation_updated');
-  assert.equal((await env.service.getSuggestion('accepted')).status, 'accepted');
-  assert.equal((await env.service.getSuggestion('newer_pending')).status, 'pending');
-  assert.equal((await other.getSuggestion('other_owner')).status, 'pending');
-  assert.deepEqual(await env.service.supersedePendingConversation(conversationKey, '2026-10-15T00:01:00Z'), { changed: 0 });
-  const delayed = await env.service.createSuggestion(proposal({ id: 'delayed', conversationKey, contextTimestamp }));
-  assert.equal(delayed.status, 'dismissed');
-  assert.equal((await env.service.getDayAvailability('2026-10-20')).closed, true);
-});
-
-test('half supplied or malformed internal conversation metadata cannot bypass timestamp tombstones', async () => {
-  const env = setup();
-  for (const metadata of [{ conversationKey: 'a'.repeat(64) }, { contextTimestamp: '2026-10-15T00:00:00Z' }, { conversationKey: 'contact-name', contextTimestamp: '2026-10-15T00:00:00Z' }, { conversationKey: 'a'.repeat(64), contextTimestamp: 'invalid' }]) {
-    await assert.rejects(env.service.createSuggestion(proposal(metadata)), { code: 'invalid_conversation_context' });
-  }
-  assert.equal((await env.service.listSuggestions()).length, 0);
-});
-
-test('proposal creation retries around a cancellation cursor and cannot persist stale pending state', async () => {
-  const env = setup(); const conversationKey = 'b'.repeat(64); let injected = false;
-  env.db.beforeCommit = writes => {
-    if (!injected && writes.some(write => write.ref.path === 'scheduleSuggestions/delayed')) {
-      injected = true;
-      const ownerKey = writes.find(write => write.ref.path === 'scheduleSuggestions/delayed').data.ownerKey;
-      env.records.set(`scheduleConversationCursors/${ownerKey}_${conversationKey}`, { ownerKey, conversationKey, invalidatedThrough: '2026-10-15T00:02:00.000Z' });
-    }
-  };
-  const delayed = await env.service.createSuggestion(proposal({ id: 'delayed', conversationKey, contextTimestamp: '2026-10-15T00:00:00Z' }));
-  assert.equal(env.attempts, 2);
-  assert.equal(delayed.status, 'dismissed'); assert.equal(delayed.dismissReason, 'conversation_updated');
-  assert.equal((await env.service.getDayAvailability('2026-10-20')).closed, false);
-});
-
-test('conversation invalidation retries around a competing owner confirmation and preserves the accepted day', async () => {
-  const env = setup(); const conversationKey = 'c'.repeat(64); let injected = false;
-  const item = await env.service.createSuggestion(proposal({ conversationKey, contextTimestamp: '2026-10-15T00:00:00Z' }));
-  env.db.beforeCommit = writes => {
-    if (!injected && writes.some(write => write.ref.path.startsWith('scheduleConversationCursors/'))) {
-      injected = true;
-      env.records.set(`scheduleSuggestions/${item.id}`, { ...env.records.get(`scheduleSuggestions/${item.id}`), status: 'accepted', acceptedDates: ['2026-10-20'] });
-      env.records.set('dayAvailability/2026-10-20', { date: '2026-10-20', closed: true, proposalIds: [item.id], revision: 1 });
-    }
-  };
-  assert.deepEqual(await env.service.supersedePendingConversation(conversationKey, '2026-10-15T00:02:00Z'), { changed: 0 });
-  assert.equal(env.attempts, 3);
-  assert.equal((await env.service.getSuggestion(item.id)).status, 'accepted');
-  assert.equal((await env.service.getDayAvailability('2026-10-20')).closed, true);
+  assert.deepEqual(await env.service.listClosedDays('2026-10-19', '2026-10-21'), [{ date: '2026-10-20', closed: true }]);
 });

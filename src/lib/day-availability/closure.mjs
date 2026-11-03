@@ -1,9 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
-
 const DAY_MS = 86400000;
 const GUARDS = 'dayAvailability';
-const SUGGESTIONS = 'scheduleSuggestions';
-const CONVERSATIONS = 'scheduleConversationCursors';
 const BLOCKING = new Set(['pending', 'approved']);
 
 export class DayClosureError extends Error {
@@ -84,135 +80,52 @@ export function touchVisitorRangeGuard(transaction, guards, now) {
   });
 }
 
-function normalizeDates(dates, allowEmpty = false) {
-  if (!Array.isArray(dates) || dates.length > 31 || (!allowEmpty && dates.length === 0)) throw new DayClosureError('invalid_dates', '受付停止する日を選択してください。');
+function normalizeDates(dates) {
+  if (!Array.isArray(dates) || dates.length === 0 || dates.length > 31) throw new DayClosureError('invalid_dates', '受付状態を変更する日を選択してください。');
   return [...new Set(dates.map(requireDate))].sort();
-}
-function boundedText(value, max, field, optional = false) {
-  if (optional && value === undefined) return '';
-  if (typeof value !== 'string' || (!optional && !value.trim()) || value.length > max) throw new DayClosureError('invalid_input', `${field}が正しくありません。`);
-  return value.trim();
-}
-function suggestionId(value) {
-  if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(value)) throw new DayClosureError('invalid_id', '提案が見つかりません。');
-  return value;
-}
-function conversationContext(key, timestamp) {
-  if (key === undefined && timestamp === undefined) return undefined;
-  if (typeof key !== 'string' || !/^[a-f0-9]{64}$/u.test(key) || typeof timestamp !== 'string'
-    || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/u.test(timestamp) || !Number.isFinite(Date.parse(timestamp))) {
-    throw new DayClosureError('invalid_conversation_context', '会話の日付を確認できません。');
-  }
-  return { conversationKey: key, contextTimestamp: new Date(timestamp).toISOString() };
 }
 
 /** Authentication stays in the caller. ownerEmail must come from the server's authorized admin session. */
 export function createClosureService({ db, ownerEmail, clock = () => new Date() }) {
   if (typeof ownerEmail !== 'string' || !ownerEmail.includes('@')) throw new DayClosureError('owner_required', '管理者の認証が必要です。');
-  const ownerKey = createHash('sha256').update(ownerEmail.trim().toLowerCase()).digest('hex');
   const now = () => {
     const value = new Date(clock());
     if (Number.isNaN(+value)) throw new DayClosureError('invalid_clock', '時刻を確認できません。');
     return value.toISOString();
   };
-  const owned = (doc) => {
-    const data = doc.data();
-    if (!data || data.ownerKey !== ownerKey) throw new DayClosureError('not_found', '提案が見つかりません。');
-    return { id: doc.id, ...data };
-  };
-  const getSuggestion = async id => owned(await db.collection(SUGGESTIONS).doc(suggestionId(id)).get());
-  const cursorRef = key => db.collection(CONVERSATIONS).doc(`${ownerKey}_${key}`);
   return {
-    getSuggestion,
-    async listSuggestions() {
-      const snap = await db.collection(SUGGESTIONS).where('ownerKey', '==', ownerKey).get();
-      return snap.docs.map(owned).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    },
-    async createSuggestion(input) {
-      const id = suggestionId(input.id ?? randomUUID());
-      const dates = normalizeDates(input.dates ?? [], true);
-      const summary = boundedText(input.summary, 500, '予定');
-      const evidence = boundedText(input.evidence, 2000, '会話の抜粋', true);
-      if (!['line', 'discord', 'manual'].includes(input.source)) throw new DayClosureError('invalid_source', '取り込み元が正しくありません。');
-      const confidence = input.confidence ?? 'medium';
-      if (!['high', 'medium', 'low'].includes(confidence)) throw new DayClosureError('invalid_confidence', '確度が正しくありません。');
-      const context = conversationContext(input.conversationKey, input.contextTimestamp);
-      const ref = db.collection(SUGGESTIONS).doc(id);
+    async setDatesClosed(selectedDates, closed) {
+      const dates = normalizeDates(selectedDates);
+      if (typeof closed !== 'boolean') throw new DayClosureError('invalid_input', '受付状態を選択してください。');
+      const timestamp = now();
+      const today = new Date(Date.parse(timestamp) + 9 * 3600000).toISOString().slice(0, 10);
+      if (dates.some(date => date < today || (Date.parse(date) - Date.parse(today)) / DAY_MS > 365)) throw new DayClosureError('invalid_dates', '本日から365日以内の日付を選択してください。');
       return db.runTransaction(async transaction => {
-        const snap = await transaction.get(ref);
-        if (snap.exists) return owned(snap); // Client retries cannot create duplicate or reset a decision.
-        const cursor = context ? (await transaction.get(cursorRef(context.conversationKey))).data() : undefined;
-        const superseded = cursor?.invalidatedThrough && context.contextTimestamp <= cursor.invalidatedThrough;
-        const timestamp = now();
-        const data = { ownerKey, dates, summary, evidence, source: input.source, confidence,
-          ...(context ?? {}), status: superseded ? 'dismissed' : 'pending',
-          ...(superseded ? { dismissReason: 'conversation_updated' } : {}), createdAt: timestamp, updatedAt: timestamp };
-        transaction.set(ref, data);
-        return { id, ...data };
-      });
-    },
-    async supersedePendingConversation(conversationKey, beforeTimestamp) {
-      const context = conversationContext(conversationKey, beforeTimestamp);
-      if (!context) throw new DayClosureError('invalid_conversation_context', '会話の日付を確認できません。');
-      const ref = cursorRef(context.conversationKey);
-      return db.runTransaction(async transaction => {
-        const cursor = (await transaction.get(ref)).data();
-        // A delayed notification cannot move the tombstone backwards, nor
-        // dismiss a suggestion based on newer context in this conversation.
-        if (cursor?.invalidatedThrough && cursor.invalidatedThrough >= context.contextTimestamp) return { changed: 0 };
-        const snap = await transaction.get(db.collection(SUGGESTIONS).where('ownerKey', '==', ownerKey).where('conversationKey', '==', context.conversationKey));
-        const pending = snap.docs.map(owned).filter(item => item.status === 'pending' && item.contextTimestamp <= context.contextTimestamp);
-        const timestamp = now();
-        for (const item of pending) transaction.update(db.collection(SUGGESTIONS).doc(item.id), {
-          status: 'dismissed', dismissReason: 'conversation_updated', updatedAt: timestamp,
-        });
-        transaction.set(ref, { ownerKey, conversationKey: context.conversationKey, invalidatedThrough: context.contextTimestamp, updatedAt: timestamp });
-        return { changed: pending.length };
-      });
-    },
-    async acceptSuggestion(id, selectedDates) {
-      const ref = db.collection(SUGGESTIONS).doc(suggestionId(id));
-      return db.runTransaction(async transaction => {
-        const proposal = owned(await transaction.get(ref));
-        const dates = normalizeDates(selectedDates ?? proposal.acceptedDates ?? proposal.dates);
-        if (proposal.status === 'accepted') {
-          if (JSON.stringify(dates) !== JSON.stringify(proposal.acceptedDates)) throw new DayClosureError('already_handled', '確定済みの提案です。');
-          return { suggestion: proposal, changed: false, existingBookingCount: proposal.existingBookingCount ?? 0 };
-        }
-        if (proposal.status !== 'pending') throw new DayClosureError('already_handled', 'この提案は見送り済みです。');
-        const timestamp = now();
-        const today = new Date(Date.parse(timestamp) + 9 * 3600000).toISOString().slice(0, 10);
-        if (dates.some(date => date < today || (Date.parse(date) - Date.parse(today)) / DAY_MS > 365)) throw new DayClosureError('invalid_dates', '本日から365日以内の日付を選択してください。');
         const guards = [];
         for (const date of dates) {
-          const guardRef = db.collection(GUARDS).doc(date);
-          guards.push({ ref: guardRef, date, data: (await transaction.get(guardRef)).data() });
+          const ref = db.collection(GUARDS).doc(date);
+          guards.push({ ref, date, data: (await transaction.get(ref)).data() });
         }
         const bookings = await transaction.get(db.collection('bookings').where('date', '>=', addDay(dates[0], -1)).where('date', '<=', dates.at(-1)));
         const existingBookingCount = bookings.docs.filter(doc => {
           const booking = doc.data();
           return BLOCKING.has(booking.status) && occupiedDates(booking).some(date => dates.includes(date));
         }).length;
-        for (const guard of guards) transaction.set(guard.ref, {
-          ...guard.data, date: guard.date, closed: true,
-          proposalIds: [...new Set([...(guard.data?.proposalIds ?? []), id])],
+        const changed = guards.filter(guard => (guard.data?.closed === true) !== closed);
+        for (const guard of changed) transaction.set(guard.ref, {
+          date: guard.date, closed,
           revision: (guard.data?.revision ?? 0) + 1, updatedAt: timestamp,
         });
-        const update = { status: 'accepted', acceptedDates: dates, existingBookingCount, acceptedAt: timestamp, updatedAt: timestamp };
-        transaction.update(ref, update);
-        return { suggestion: { ...proposal, ...update }, changed: true, existingBookingCount };
+        return { dates, closed, changed: changed.length > 0, existingBookingCount };
       });
     },
-    async dismissSuggestion(id) {
-      const ref = db.collection(SUGGESTIONS).doc(suggestionId(id));
-      return db.runTransaction(async transaction => {
-        const proposal = owned(await transaction.get(ref));
-        if (proposal.status === 'dismissed') return { suggestion: proposal, changed: false };
-        if (proposal.status !== 'pending') throw new DayClosureError('already_handled', '確定済みの提案です。');
-        const update = { status: 'dismissed', updatedAt: now() };
-        transaction.update(ref, update);
-        return { suggestion: { ...proposal, ...update }, changed: true };
-      });
+    async listClosedDays(startDate, endDate) {
+      requireDate(startDate); requireDate(endDate);
+      const span = (Date.parse(endDate) - Date.parse(startDate)) / DAY_MS;
+      if (span < 0 || span > 370) throw new DayClosureError('invalid_range', '日付の範囲が正しくありません。');
+      const snapshot = await db.collection(GUARDS).where('closed', '==', true).get();
+      return snapshot.docs.filter(doc => validDate(doc.id) && doc.id >= startDate && doc.id <= endDate)
+        .map(doc => publicDay(doc.id, doc.data())).sort((a, b) => a.date.localeCompare(b.date));
     },
     getDayAvailability: date => getDayAvailability(db, date),
     getDayAvailabilityRange: (start, end) => getDayAvailabilityRange(db, start, end),
