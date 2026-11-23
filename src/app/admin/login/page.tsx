@@ -1,7 +1,10 @@
 import Link from "next/link";
 import { signIn } from "@/auth";
 
-export default function AdminLoginPage() {
+export default async function AdminLoginPage({ searchParams }: { searchParams: Promise<{ returnTo?: string | string[] }> }) {
+  const { returnTo } = await searchParams;
+  const redirectTo = typeof returnTo === "string" && /^\/admin\/driving-approvals\/[a-f0-9]{64}$/.test(returnTo)
+    ? returnTo : "/admin";
   return (
     <main className="mx-auto w-full max-w-md flex-1 px-4 py-16 text-center">
       <div className="surface p-6 sm:p-8">
@@ -13,7 +16,7 @@ export default function AdminLoginPage() {
       <form
         action={async () => {
           "use server";
-          await signIn("google", { redirectTo: "/admin" });
+          await signIn("google", { redirectTo });
         }}
       >
         <button

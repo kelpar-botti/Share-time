@@ -1,5 +1,6 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { RangeUnavailableError, readVisitorRangeGuard, touchVisitorRangeGuard } from "./day-availability/closure.mjs";
+import { drivingJson as reply, drivingRequestAuthorized as authorized, readDrivingJson } from "./driving-integration-http.mjs";
 
 const PROVIDER = "takasaki-motor-school";
 const LABEL = "技能教習";
@@ -7,47 +8,8 @@ const COURSES = new Set(["mt_trainer", "mt_yard", "mt_road", "at_yard", "at_road
 const MAX_BODY_BYTES = 1024;
 const DAY_MS = 86_400_000;
 
-function reply(value, status = 200) {
-  return Response.json(value, {
-    status, headers: { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" },
-  });
-}
-
 function hash(value) {
   return createHash("sha256").update(value).digest();
-}
-
-function authorized(request, token) {
-  const authorization = request.headers.get("authorization") ?? "";
-  return typeof token === "string" && /^[A-Za-z0-9_-]{32,256}$/.test(token)
-    && /^Bearer [A-Za-z0-9_-]{32,256}$/.test(authorization)
-    && timingSafeEqual(hash(token), hash(authorization.slice(7)));
-}
-
-async function readBody(request) {
-  if (request.headers.get("content-type")?.split(";", 1)[0].trim() !== "application/json"
-    || Number(request.headers.get("content-length")) > MAX_BODY_BYTES || !request.body) return null;
-
-  const reader = request.body.getReader();
-  let size = 0;
-  const chunks = [];
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > MAX_BODY_BYTES) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
-    }
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    return null;
-  } finally {
-    reader.releaseLock();
-  }
 }
 
 function validLesson(input, now) {
@@ -73,7 +35,7 @@ export function createDrivingLessonSyncHandler({ getDb, env = () => process.env,
     if (!authorized(request, settings.DRIVING_LESSON_SYNC_TOKEN)) return reply({ ok: false, error: "unauthorized" }, 401);
     if (!settings.ADMIN_EMAIL) return reply({ ok: false, error: "not_configured" }, 503);
 
-    const input = await readBody(request);
+    const input = await readDrivingJson(request, MAX_BODY_BYTES);
     const now = new Date(clock());
     if (!input || typeof input !== "object" || Array.isArray(input)
       || Object.keys(input).some(key => key !== "lesson" && key !== "dryRun")
