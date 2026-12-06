@@ -11,6 +11,7 @@ export default function OwnerScheduleForm({ initialMonth, today, maxDate }: { in
   const [dates, setDates] = useState<string[]>([]);
   const [label, setLabel] = useState("");
   const [isPublic, setIsPublic] = useState(false);
+  const [blocksWholeDay, setBlocksWholeDay] = useState(false);
   const [startTime, setStartTime] = useState("");
   const [endTime, setEndTime] = useState("");
   const times = generateTimeOptions();
@@ -33,18 +34,33 @@ export default function OwnerScheduleForm({ initialMonth, today, maxDate }: { in
           <span><span className="block font-semibold text-slate-900">予定名を公開する</span><span id="title-privacy-help" className="mt-1 block text-sm leading-relaxed text-slate-600">チェックすると、誰でも見られる日別画面に予定名が表示されます。登録後も変更できます。</span></span>
         </label>
         <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-4">
-          <input type="checkbox" name="blocksWholeDay" className="mt-1 h-5 w-5 shrink-0 accent-blue-700" aria-describedby="whole-day-help" />
+          <input type="checkbox" name="blocksWholeDay" checked={blocksWholeDay} onChange={e => setBlocksWholeDay(e.target.checked)} className="mt-1 h-5 w-5 shrink-0 accent-blue-700" aria-describedby="whole-day-help" />
           <span>
             <span className="block font-semibold text-slate-900">大事な予定として終日予約を停止する</span>
-            <span id="whole-day-help" className="mt-1 block text-sm leading-relaxed text-slate-600">予定のある日は、どの時間帯も新しい予約を受け付けません。予定の時刻はそのまま記録されます。</span>
+            <span id="whole-day-help" className="mt-1 block text-sm leading-relaxed text-slate-600">予定のある日は、どの時間帯も新しい予約を受け付けません。時刻は空欄でも登録できます。</span>
           </span>
         </label>
         <p className="text-sm text-slate-600" aria-live="polite">公開画面での表示：<strong className="break-words text-slate-900">{isPublic ? `予約済み · ${label.trim() || "予定名を入力してください"}` : "予約済み（予定名は表示しません）"}</strong></p>
-        <div className="grid grid-cols-2 gap-3">
-          <div><label htmlFor="startTime" className="field-label">開始時刻</label><select id="startTime" name="startTime" required value={startTime} onChange={e => setStartTime(e.target.value)} className="field-input"><option value="" disabled>選択</option>{times.map(t => <option key={t}>{t}</option>)}</select></div>
-          <div><label htmlFor="endTime" className="field-label">終了時刻</label><select id="endTime" name="endTime" required value={endTime} onChange={e => setEndTime(e.target.value)} className="field-input" aria-describedby="time-help"><option value="" disabled>選択</option>{times.map(t => <option key={t}>{t}</option>)}</select></div>
-        </div>
-        <p id="time-help" className={`text-sm ${sameTime ? "text-red-700" : "text-slate-600"}`} aria-live="polite">{sameTime ? "開始時刻と終了時刻は、異なる時間を選んでください。" : overnight ? `${startTime}〜翌日 ${endTime} の予定です。` : "日をまたぐ予定は、終了時刻に翌日の時間を選んでください。"}</p>
+        <fieldset className="space-y-2">
+          <legend className="field-label">予定の時刻 {blocksWholeDay && <span className="font-normal text-slate-500">（任意）</span>}</legend>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="startTime" className="field-label">開始時刻</label>
+              <select id="startTime" name="startTime" required={!blocksWholeDay || Boolean(endTime)} value={startTime} onChange={e => setStartTime(e.target.value)} className="field-input" aria-describedby="time-help">
+                <option value="" disabled={!blocksWholeDay}>{blocksWholeDay ? "時刻未設定" : "選択"}</option>
+                {times.map(t => <option key={t}>{t}</option>)}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="endTime" className="field-label">終了時刻</label>
+              <select id="endTime" name="endTime" required={!blocksWholeDay || Boolean(startTime)} value={endTime} onChange={e => setEndTime(e.target.value)} className="field-input" aria-describedby="time-help">
+                <option value="" disabled={!blocksWholeDay}>{blocksWholeDay ? "時刻未設定" : "選択"}</option>
+                {times.map(t => <option key={t}>{t}</option>)}
+              </select>
+            </div>
+          </div>
+        </fieldset>
+        <p id="time-help" className={`text-sm ${sameTime ? "text-red-700" : "text-slate-600"}`} aria-live="polite">{sameTime ? "開始時刻と終了時刻は、異なる時間を選んでください。" : overnight ? `${startTime}〜翌日 ${endTime} の予定です。` : blocksWholeDay ? "時刻を記録したい場合は、開始・終了の両方を選んでください。" : "日をまたぐ予定は、終了時刻に翌日の時間を選んでください。"}</p>
       </section>
 
       <section className="space-y-4 border-t border-slate-200 pt-6" aria-labelledby="schedule-dates">
@@ -76,7 +92,7 @@ export default function OwnerScheduleForm({ initialMonth, today, maxDate }: { in
         <fieldset><legend className="sr-only">繰り返す曜日</legend><div className="mb-4 flex flex-wrap gap-2">{WEEKDAYS_JA.map((day, i) => <label key={day} className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-slate-200 px-3 has-[:checked]:border-blue-600 has-[:checked]:bg-blue-50"><input type="checkbox" name="weekdays" value={i} className="accent-blue-700" />{day}</label>)}</div></fieldset>
         <div className="grid gap-3 sm:grid-cols-2"><div><label htmlFor="rangeStart" className="field-label">開始日</label><input id="rangeStart" name="rangeStart" type="date" min={today} max={maxDate} className="field-input" /></div><div><label htmlFor="rangeEnd" className="field-label">終了日</label><input id="rangeEnd" name="rangeEnd" type="date" min={today} max={maxDate} className="field-input" /></div></div>
       </details>
-      <div className="space-y-3"><SubmitButton pendingLabel="予定を登録しています…">予定を登録する</SubmitButton><p className="text-center text-xs leading-relaxed text-slate-600">登録するとすぐに反映されます。予約と重なる日付はスキップします。</p></div>
+      <div className="space-y-3"><SubmitButton pendingLabel="予定を登録しています…">予定を登録する</SubmitButton><p className="text-center text-xs leading-relaxed text-slate-600">登録するとすぐに反映されます。時刻を指定する場合、既存の予約と時刻が重なる日付はスキップします。</p></div>
     </form>
   );
 }

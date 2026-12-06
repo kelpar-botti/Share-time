@@ -49,6 +49,10 @@ export function isWholeDayOwnerEvent(booking) {
   return booking.source === 'owner' && BLOCKING.has(booking.status) && booking.blocksWholeDay === true;
 }
 
+export function isUntimedOwnerEvent(booking) {
+  return booking.source === 'owner' && booking.timeUnspecified === true;
+}
+
 export async function getDayAvailability(db, date) {
   const [availability] = await getDayAvailabilityRange(db, date, date);
   return availability;
@@ -90,7 +94,9 @@ export async function readVisitorRangeGuard({ transaction, db, range, excludeBoo
   if (respectDayClosure && active.some(booking => isWholeDayOwnerEvent(booking) && occupiedDates(booking).some(date => dates.includes(date)))) {
     throw new RangeUnavailableError('closed');
   }
-  if (active.some(booking => overlaps(booking, range))) throw new RangeUnavailableError('taken');
+  if (active.some(booking => !isUntimedOwnerEvent(booking) && overlaps(booking, range))) {
+    throw new RangeUnavailableError('taken');
+  }
   return guards;
 }
 

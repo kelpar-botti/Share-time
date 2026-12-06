@@ -8,6 +8,7 @@ export function getDayAvailability(db: Firestore, date: string): Promise<DayAvai
 export function getDayAvailabilityRange(db: Firestore, startDate: string, endDate: string): Promise<DayAvailability[]>;
 export type VisitorGuard = { ref: DocumentReference; date: string; data?: DocumentData };
 export function isWholeDayOwnerEvent(booking: DocumentData): boolean;
+export function isUntimedOwnerEvent(booking: DocumentData): boolean;
 export function readDayGuards(options: { transaction: Transaction; db: Firestore; dates: string[] }): Promise<VisitorGuard[]>;
 export function readVisitorRangeGuard(options: { transaction: Transaction; db: Firestore; range: TimeRange; excludeBookingId?: string; respectDayClosure?: boolean }): Promise<VisitorGuard[]>;
 export function touchVisitorRangeGuard(transaction: Transaction, guards: VisitorGuard[], now: string): void;

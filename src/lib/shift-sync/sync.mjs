@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { isWholeDayOwnerEvent, occupiedDates, readDayGuards, touchVisitorRangeGuard } from '../day-availability/closure.mjs';
+import { isUntimedOwnerEvent, isWholeDayOwnerEvent, occupiedDates, readDayGuards, touchVisitorRangeGuard } from '../day-availability/closure.mjs';
 
 const PROVIDER = 'jobcan';
 const BOOKING_COLLECTION = 'bookings';
@@ -298,7 +298,7 @@ export async function reconcileMonth({ db, snapshot, notification, ownerEmail, l
         const other = otherDoc.data();
         // Imported records in this month are replaced/cancelled by this plan.
         // Manual owner and visitor records are only inspected, never changed.
-        if (ownsImport(other, ownerKey, checked.month) || !ACTIVE_STATUSES.has(other?.status)) continue;
+        if (ownsImport(other, ownerKey, checked.month) || !ACTIVE_STATUSES.has(other?.status) || isUntimedOwnerEvent(other)) continue;
         try {
           if (overlaps(shift, other)) result.conflicts.push({ shiftId: shift.id, bookingId: otherDoc.id, date: shift.date, source: other.source ?? 'visitor' });
         } catch {

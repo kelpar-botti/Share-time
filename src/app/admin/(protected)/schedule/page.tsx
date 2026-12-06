@@ -8,7 +8,7 @@ import SubmitButton from "@/components/SubmitButton";
 export const dynamic = "force-dynamic";
 type Props = { searchParams: Promise<{ month?: string; created?: string; skipped?: string; error?: string; saved?: string }> };
 const ERROR_MESSAGES: Record<string, string> = {
-  time: "開始時刻・終了時刻を正しく選択してください。",
+  time: "開始時刻と終了時刻を両方選んでください。終日受付停止の場合は、両方とも空欄にできます。",
   nodates: "カレンダーの日付、または繰り返しの曜日と期間を選んでください。",
   title: "公開する予定名を入力してください（100文字以内）。",
 };
@@ -35,7 +35,16 @@ export default async function SchedulePage({ searchParams }: Props) {
       <section aria-labelledby="upcoming-heading">
         <div className="mb-4 flex items-center justify-between"><h2 id="upcoming-heading" className="section-title">登録済みの予定</h2><span className="text-sm text-slate-600">今後 {upcoming.length}件</span></div>
         {upcoming.length === 0 ? <p className="surface p-6 text-sm text-slate-600">まだ予定がありません。上のフォームから登録できます。</p> : <ul className="space-y-3">{upcoming.map(b => <li key={b.id} className="surface p-4 sm:p-5">
-          <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="break-words font-semibold">{b.title || b.name}</h3><p className="mt-1 text-sm text-slate-600">{formatJapaneseDate(b.date)}<br />{b.startTime}〜{b.endTime <= b.startTime ? "翌日 " : ""}{b.endTime}</p></div><span className={`rounded-full px-3 py-1 text-xs font-semibold ${b.titlePublic ? "bg-blue-100 text-blue-800" : "bg-slate-100 text-slate-700"}`}>{b.titlePublic ? "予定名を公開中" : "予定名は非公開"}</span></div>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h3 className="break-words font-semibold">{b.title || b.name}</h3>
+              <p className="mt-1 text-sm text-slate-600">
+                {formatJapaneseDate(b.date)}<br />
+                {b.timeUnspecified ? "時刻未設定" : <>{b.startTime}〜{b.endTime <= b.startTime ? "翌日 " : ""}{b.endTime}</>}
+              </p>
+            </div>
+            <span className={`rounded-full px-3 py-1 text-xs font-semibold ${b.titlePublic ? "bg-blue-100 text-blue-800" : "bg-slate-100 text-slate-700"}`}>{b.titlePublic ? "予定名を公開中" : "予定名は非公開"}</span>
+          </div>
           {b.blocksWholeDay && <p className="mt-3 text-sm font-medium text-slate-700">この予定の日は終日受付停止</p>}
           <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-100 pt-3">
             <form action={updateOwnerTitleVisibility.bind(null, b.id, !b.titlePublic)}>

@@ -35,6 +35,7 @@ export default async function BookPage({ searchParams }: Props) {
     getDayAvailability(getDb(), date),
   ]);
   const errorMessage = error ? ERROR_MESSAGES[error] : undefined;
+  const timedBookings = visible.filter(booking => !booking.timeUnspecified);
 
   if (availability.closed) {
     return (
@@ -68,11 +69,11 @@ export default async function BookPage({ searchParams }: Props) {
         入力されたお名前・メールアドレス・内容は、あなた以外の利用者には表示されません。管理者のみが確認できます。
       </p>
 
-      {visible.length > 0 && (
+      {timedBookings.length > 0 && (
         <div className="mb-4 text-sm text-gray-500 rounded border border-gray-200 bg-gray-50 px-3 py-2">
           <p className="mb-1">既に予約が入っている時間帯:</p>
           <ul className="list-disc list-inside">
-            {visible.map((b) => (
+            {timedBookings.map((b) => (
               <li key={b.id}>
                 {b.carriesFromPreviousDay ? "00:00" : b.startTime}〜{b.endTime}
                 {b.spillsIntoNextDay && !b.carriesFromPreviousDay && "（翌日まで）"}

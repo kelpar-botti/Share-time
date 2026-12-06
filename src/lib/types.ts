@@ -23,6 +23,7 @@ export interface Booking {
   // admin can freely toggle this on/off within that constraint.
   titlePublic: boolean;
   blocksWholeDay?: boolean; // Owner event closes each day it occupies to new visitor bookings.
+  timeUnspecified?: boolean; // Owner event with no scheduled start or end time.
   status: BookingStatus;
   source: BookingSource;
   approveToken: string;

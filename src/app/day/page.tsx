@@ -93,7 +93,7 @@ export default async function DayPage({ searchParams }: Props) {
             >
               <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-semibold">予約済み</span>
               <span className="min-w-0 break-words">
-                <span className="font-semibold">{b.carriesFromPreviousDay ? "00:00" : b.startTime}〜{b.spillsIntoNextDay ? "翌日 " : ""}{b.endTime}</span>
+                <span className="font-semibold">{b.timeUnspecified ? "終日" : <>{b.carriesFromPreviousDay ? "00:00" : b.startTime}〜{b.spillsIntoNextDay ? "翌日 " : ""}{b.endTime}</>}</span>
                 {b.carriesFromPreviousDay && <span className="ml-2 text-xs text-slate-600">前日から</span>}
                 {b.titlePublic && b.title && <span className="mt-1 block text-sm">{b.title}</span>}
               </span>

@@ -285,12 +285,15 @@ export async function createOwnerScheduleBlocks(formData: FormData): Promise<voi
   }
 
   const validTimes = new Set(generateTimeOptions());
+  const withoutTimes = blocksWholeDay && startTime === "" && endTime === "";
   if (
-    !isValidTimeString(startTime) ||
-    !isValidTimeString(endTime) ||
-    !validTimes.has(startTime) ||
-    !validTimes.has(endTime) ||
-    startTime === endTime
+    !withoutTimes && (
+      !isValidTimeString(startTime) ||
+      !isValidTimeString(endTime) ||
+      !validTimes.has(startTime) ||
+      !validTimes.has(endTime) ||
+      startTime === endTime
+    )
   ) {
     redirect(scheduleUrl("&error=time"));
   }

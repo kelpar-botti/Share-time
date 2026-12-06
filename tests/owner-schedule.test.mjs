@@ -87,6 +87,7 @@ function setup() {
     renderDay: async date => renderToStaticMarkup(await load(path.join(root, "src/app/day/page.tsx")).default({ searchParams: Promise.resolve({ date }) })),
     renderBook: async date => renderToStaticMarkup(await load(path.join(root, "src/app/book/page.tsx")).default({ searchParams: Promise.resolve({ date }) })),
     renderMonth: async month => renderToStaticMarkup(await load(path.join(root, "src/components/MonthDensityCalendar.tsx")).default({ month })),
+    renderSchedule: async () => renderToStaticMarkup(await load(path.join(root, "src/app/admin/(protected)/schedule/page.tsx")).default({ searchParams: Promise.resolve({}) })),
     signOut: () => { signedIn = false; },
   };
 }
@@ -187,4 +188,59 @@ test("an important owner event closes the public calendar and booking form, and 
   env.signOut();
   await assert.rejects(env.actions.updateOwnerWholeDayBlock(id, false), /管理者/);
   assert.equal(env.records.get(id).blocksWholeDay, true);
+});
+
+test("all-day owner events can omit both times and retain existing visits and timed schedules", async () => {
+  const env = setup();
+  const date = env.date.addDays(env.date.todayInJapan(), 1);
+  const visitor = await env.bookings.createBookingRequest({
+    date, startTime: "13:00", endTime: "14:00", name: "Guest", email: "",
+    message: "meeting", title: "", titlePublicAllowed: false,
+  });
+  const form = new FormData();
+  for (const [key, value] of Object.entries({ month: date.slice(0, 7), label: "UNTIMED_PRIVATE", blocksWholeDay: "on", dates: date })) {
+    form.set(key, value);
+  }
+
+  await assert.rejects(env.actions.createOwnerScheduleBlocks(form), /REDIRECT:.*created=1/);
+  const [untimed] = (await env.bookings.listBookings({ source: "owner" }));
+  assert.equal(untimed.timeUnspecified, true);
+  assert.equal(untimed.blocksWholeDay, true);
+  assert.equal(env.records.get(visitor.id).status, "pending");
+  await env.bookings.createOwnerBlock({ date, startTime: "16:00", endTime: "17:00", label: "TIMED_PRIVATE" });
+
+  const admin = await env.renderSchedule();
+  assert.match(admin, /UNTIMED_PRIVATE[\s\S]*?時刻未設定/);
+  assert.match(admin, /TIMED_PRIVATE[\s\S]*?16:00〜17:00/);
+  assert.doesNotMatch(admin, /00:00〜翌日 00:00/);
+  const publicDay = await env.renderDay(date);
+  assert.match(publicDay, /終日受付停止/);
+  assert.doesNotMatch(publicDay, /UNTIMED_PRIVATE|00:00〜翌日 00:00/);
+  const nextDay = await env.renderDay(env.date.addDays(date, 1));
+  assert.doesNotMatch(nextDay, /終日受付停止/);
+
+  await assert.rejects(env.bookings.createBookingRequest({
+    date, startTime: "10:00", endTime: "11:00", name: "Other guest", email: "",
+    message: "meeting", title: "", titlePublicAllowed: false,
+  }), { code: "closed" });
+  await env.actions.updateOwnerWholeDayBlock(untimed.id, false);
+  const book = await env.renderBook(date);
+  assert.match(book, /name="startTime"/);
+  assert.doesNotMatch(book, /00:00〜00:00/);
+  await env.bookings.createBookingRequest({
+    date, startTime: "10:00", endTime: "11:00", name: "Other guest", email: "",
+    message: "meeting", title: "", titlePublicAllowed: false,
+  });
+});
+
+test("a partially specified time or a blank standard schedule is rejected", async () => {
+  const env = setup();
+  const date = env.date.addDays(env.date.todayInJapan(), 1);
+  const form = new FormData();
+  form.set("dates", date);
+  await assert.rejects(env.actions.createOwnerScheduleBlocks(form), /error=time/);
+  form.set("blocksWholeDay", "on");
+  form.set("startTime", "10:00");
+  await assert.rejects(env.actions.createOwnerScheduleBlocks(form), /error=time/);
+  assert.equal(env.records.size, 0);
 });

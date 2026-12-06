@@ -6,6 +6,7 @@ import { addDays, crossesMidnight, timeToMinutes, toAbsoluteMinutes } from "./da
 import type { Booking, BookingSource, BookingStatus } from "./types";
 import {
   getDayAvailabilityRange,
+  isUntimedOwnerEvent,
   isWholeDayOwnerEvent,
   occupiedDates,
   RangeUnavailableError,
@@ -41,6 +42,7 @@ function docToBooking(
     status: data.status,
     source: data.source ?? "visitor",
     blocksWholeDay: isWholeDayOwnerEvent(data),
+    timeUnspecified: isUntimedOwnerEvent(data),
     approveToken: data.approveToken,
     rejectToken: data.rejectToken,
     titleToken: data.titleToken ?? "",
@@ -65,7 +67,8 @@ function rangesOverlap(a: TimeRangeLike, b: TimeRangeLike): boolean {
 }
 
 /** Splits a booking's duration across the calendar date(s) it actually occupies (two if it crosses midnight). */
-export function splitBookingMinutesByDate(b: TimeRangeLike): { date: string; minutes: number }[] {
+export function splitBookingMinutesByDate(b: TimeRangeLike & { timeUnspecified?: boolean }): { date: string; minutes: number }[] {
+  if (b.timeUnspecified) return [];
   if (!crossesMidnight(b.startTime, b.endTime)) {
     return [{ date: b.date, minutes: timeToMinutes(b.endTime) - timeToMinutes(b.startTime) }];
   }
@@ -126,7 +129,7 @@ export async function isRangeAvailable(
   }
   const nearby = await getActiveBookingsForDateRange(addDays(date, -1), addDays(date, 1));
   const candidate: TimeRangeLike = { date, startTime, endTime };
-  return !nearby.some((b) => b.id !== excludeId && rangesOverlap(b, candidate));
+  return !nearby.some((b) => b.id !== excludeId && !b.timeUnspecified && rangesOverlap(b, candidate));
 }
 
 export interface VisibleBooking extends Booking {
@@ -147,10 +150,10 @@ export async function getBookingsVisibleOnDate(date: string): Promise<VisibleBoo
     .filter((b) => occupiedDates(b).includes(date))
     .map((b) => ({ ...b, carriesFromPreviousDay: true, spillsIntoNextDay: false }));
 
-  const current: VisibleBooking[] = todays.map((b) => ({
+  const current: VisibleBooking[] = todays.filter(b => !b.timeUnspecified || b.blocksWholeDay).map((b) => ({
     ...b,
     carriesFromPreviousDay: false,
-    spillsIntoNextDay: crossesMidnight(b.startTime, b.endTime),
+    spillsIntoNextDay: !b.timeUnspecified && crossesMidnight(b.startTime, b.endTime),
   }));
 
   const displayStart = (b: VisibleBooking) => (b.carriesFromPreviousDay ? 0 : timeToMinutes(b.startTime));
@@ -209,10 +212,12 @@ export async function createOwnerBlock(input: {
   const db = getDb();
   const now = new Date().toISOString();
   const ref = db.collection(COLLECTION).doc();
+  const timeUnspecified = input.blocksWholeDay === true && input.startTime === "" && input.endTime === "";
   const data = {
     date: input.date,
-    startTime: input.startTime,
-    endTime: input.endTime,
+    // Midnight bounds keep the stored date span compatible with existing reservation guards.
+    startTime: timeUnspecified ? "00:00" : input.startTime,
+    endTime: timeUnspecified ? "00:00" : input.endTime,
     name: input.label,
     email: process.env.ADMIN_EMAIL ?? "",
     message: "",
@@ -222,6 +227,7 @@ export async function createOwnerBlock(input: {
     status: "approved" as BookingStatus,
     source: "owner" as BookingSource,
     blocksWholeDay: input.blocksWholeDay === true,
+    timeUnspecified,
     approveToken: generateToken(),
     rejectToken: generateToken(),
     titleToken: "",
@@ -229,7 +235,9 @@ export async function createOwnerBlock(input: {
     updatedAt: now,
   };
   await db.runTransaction(async (transaction) => {
-    const guards = await readVisitorRangeGuard({ transaction, db, range: input, respectDayClosure: false });
+    const guards = timeUnspecified
+      ? await readDayGuards({ transaction, db, dates: occupiedDates(data) })
+      : await readVisitorRangeGuard({ transaction, db, range: data, respectDayClosure: false });
     touchVisitorRangeGuard(transaction, guards, now);
     transaction.set(ref, data);
   });
