@@ -86,6 +86,7 @@ function setup() {
     date: load(path.join(root, "src/lib/date.ts")),
     renderDay: async date => renderToStaticMarkup(await load(path.join(root, "src/app/day/page.tsx")).default({ searchParams: Promise.resolve({ date }) })),
     renderBook: async date => renderToStaticMarkup(await load(path.join(root, "src/app/book/page.tsx")).default({ searchParams: Promise.resolve({ date }) })),
+    renderMonth: async month => renderToStaticMarkup(await load(path.join(root, "src/components/MonthDensityCalendar.tsx")).default({ month })),
     signOut: () => { signedIn = false; },
   };
 }
@@ -156,4 +157,34 @@ test("public titles require a name and enforce the server-side length limit", as
     await assert.rejects(env.actions.createOwnerScheduleBlocks(form), /error=title/);
     assert.equal(env.records.size, 0);
   }
+});
+
+test("an important owner event closes the public calendar and booking form, and can be unmarked", async () => {
+  const env = setup();
+  const date = env.date.addDays(env.date.todayInJapan(), 1);
+  const form = new FormData();
+  for (const [key, value] of Object.entries({
+    month: date.slice(0, 7), startTime: "10:00", endTime: "11:00",
+    label: "PRIVATE_IMPORTANT_EVENT", blocksWholeDay: "on", dates: date,
+  })) form.set(key, value);
+
+  await assert.rejects(env.actions.createOwnerScheduleBlocks(form), /REDIRECT:.*created=1/);
+  const [id] = env.records.keys();
+  assert.equal(env.records.get(id).blocksWholeDay, true);
+  assert.match(await env.renderMonth(date.slice(0, 7)), new RegExp('href="/day\\?date=' + date + '"[^>]*aria-label="[^"]*終日受付停止'));
+  const day = await env.renderDay(date);
+  const book = await env.renderBook(date);
+  assert.match(day, /終日受付停止/);
+  assert.match(day, /10:00〜11:00/);
+  assert.doesNotMatch(day, /PRIVATE_IMPORTANT_EVENT|この日の予約を申請する/);
+  assert.match(book, /終日受付停止/);
+  assert.doesNotMatch(book, /PRIVATE_IMPORTANT_EVENT|name="startTime"/);
+
+  await env.actions.updateOwnerWholeDayBlock(id, false);
+  assert.match(await env.renderBook(date), /name="startTime"/);
+  await env.actions.updateOwnerWholeDayBlock(id, true);
+  assert.match(await env.renderDay(date), /終日受付停止/);
+  env.signOut();
+  await assert.rejects(env.actions.updateOwnerWholeDayBlock(id, false), /管理者/);
+  assert.equal(env.records.get(id).blocksWholeDay, true);
 });

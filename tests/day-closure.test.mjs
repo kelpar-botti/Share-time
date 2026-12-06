@@ -218,3 +218,39 @@ test('public availability exposes only date and closed status; closed list respe
   ]);
   assert.deepEqual(await env.service.listClosedDays('2026-10-19', '2026-10-21'), [{ date: '2026-10-20', closed: true }]);
 });
+
+test('multiple whole-day events and manual closure keep their independent effects', async () => {
+  const env = setup();
+  const date = '2026-10-20';
+  const visitor = await env.bookings.createBookingRequest(request());
+  const event = await env.bookings.createOwnerBlock({ date, startTime: '10:00', endTime: '11:00', label: 'A', blocksWholeDay: true });
+  const other = await env.bookings.createOwnerBlock({ date, startTime: '15:00', endTime: '16:00', label: 'B', blocksWholeDay: true });
+  await assert.rejects(env.bookings.createBookingRequest(request({ startTime: '18:00', endTime: '19:00' })), { code: 'closed' });
+
+  assert.equal((await env.bookings.respondToBookingByToken(visitor.id, visitor.approveToken, 'approve')).ok, true);
+  assert.equal((await env.bookings.updateBookingTimeByToken(visitor.id, visitor.titleToken, '13:00', '15:00')).ok, false);
+  await env.service.setDatesClosed([date], true);
+  await env.bookings.setOwnerWholeDayBlock(event.id, false);
+  await env.service.setDatesClosed([date], false);
+  assert.equal((await env.service.getDayAvailability(date)).closed, true);
+
+  await env.bookings.setBookingStatus(other.id, 'cancelled');
+  assert.equal((await env.service.getDayAvailability(date)).closed, false);
+  assert.equal(env.records.get(`bookings/${visitor.id}`).status, 'approved');
+  await assert.rejects(env.bookings.setOwnerWholeDayBlock(visitor.id, true));
+  await env.bookings.createBookingRequest(request({ startTime: '18:00', endTime: '19:00' }));
+});
+
+test('a whole-day event closes days it occupies including overnight carryover', async () => {
+  const env = setup();
+  await env.bookings.createOwnerBlock({ date: '2026-10-19', startTime: '22:00', endTime: '02:00', label: 'Overnight', blocksWholeDay: true });
+  await env.bookings.createOwnerBlock({ date: '2026-10-21', startTime: '22:00', endTime: '00:00', label: 'Midnight', blocksWholeDay: true });
+  assert.deepEqual(await env.service.getDayAvailabilityRange('2026-10-19', '2026-10-22'), [
+    { date: '2026-10-19', closed: true },
+    { date: '2026-10-20', closed: true },
+    { date: '2026-10-21', closed: true },
+    { date: '2026-10-22', closed: false },
+  ]);
+  await assert.rejects(env.bookings.createBookingRequest(request({ startTime: '09:00', endTime: '10:00' })), { code: 'closed' });
+  await env.bookings.createBookingRequest(request({ date: '2026-10-22', startTime: '09:00', endTime: '10:00' }));
+});

@@ -21,18 +21,18 @@ export default function AvailabilityPanel({ closedDays, minDate, maxDate }: { cl
         <label className="block text-sm font-medium text-slate-700">日付
           <input type="date" name="date" required min={minDate} max={maxDate} className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900" />
         </label>
-        <p className="text-sm leading-6 text-slate-600">受付停止中は、その日に新しい予約を入れられません。受付を再開しても、すでにある予定との重複は引き続き防ぎます。</p>
+        <p className="text-sm leading-6 text-slate-600">受付停止中は、その日に新しい予約を入れられません。大事な予定による終日停止は「自分の予定を登録」の画面で変更できます。</p>
         <div className="flex flex-wrap gap-3">
           <button type="submit" disabled={pending} className="button-primary disabled:opacity-50">{closing ? "処理中…" : "この日を終日受付停止にする"}</button>
-          <button type="submit" formAction={openAction} disabled={pending} className="button-secondary disabled:opacity-50">{opening ? "処理中…" : "この日の予約受付を再開する"}</button>
+          <button type="submit" formAction={openAction} disabled={pending} className="button-secondary disabled:opacity-50">{opening ? "処理中…" : "この日の手動停止を解除する"}</button>
         </div>
       </form>
       <Feedback state={closeState} />
       <Feedback state={openState} />
     </section>
     <section className="rounded-xl border border-slate-200 bg-white p-5">
-      <h2 className="text-lg font-bold">終日受付停止の日</h2>
-      {closedDays.length ? <ul className="mt-3 flex flex-wrap gap-2">{closedDays.map(day => <li key={day.date} className="rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-700">{day.date}</li>)}</ul> : <p className="mt-3 text-sm text-slate-600">これから1年以内に、終日受付停止の日はありません。</p>}
+      <h2 className="text-lg font-bold">手動で終日停止した日</h2>
+      {closedDays.length ? <ul className="mt-3 flex flex-wrap gap-2">{closedDays.map(day => <li key={day.date} className="rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-700">{day.date}</li>)}</ul> : <p className="mt-3 text-sm text-slate-600">これから1年以内に、手動で終日停止した日はありません。</p>}
     </section>
   </div>;
 }

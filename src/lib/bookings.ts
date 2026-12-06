@@ -6,8 +6,10 @@ import { addDays, crossesMidnight, timeToMinutes, toAbsoluteMinutes } from "./da
 import type { Booking, BookingSource, BookingStatus } from "./types";
 import {
   getDayAvailabilityRange,
+  isWholeDayOwnerEvent,
   occupiedDates,
   RangeUnavailableError,
+  readDayGuards,
   readVisitorRangeGuard,
   touchVisitorRangeGuard,
 } from "./day-availability/closure.mjs";
@@ -38,6 +40,7 @@ function docToBooking(
     titlePublic: data.titlePublicAllowed ? (data.titlePublic ?? false) : false,
     status: data.status,
     source: data.source ?? "visitor",
+    blocksWholeDay: isWholeDayOwnerEvent(data),
     approveToken: data.approveToken,
     rejectToken: data.rejectToken,
     titleToken: data.titleToken ?? "",
@@ -141,7 +144,7 @@ export async function getBookingsVisibleOnDate(date: string): Promise<VisibleBoo
   ]);
 
   const carryovers: VisibleBooking[] = prevs
-    .filter((b) => crossesMidnight(b.startTime, b.endTime))
+    .filter((b) => occupiedDates(b).includes(date))
     .map((b) => ({ ...b, carriesFromPreviousDay: true, spillsIntoNextDay: false }));
 
   const current: VisibleBooking[] = todays.map((b) => ({
@@ -194,19 +197,18 @@ export async function createBookingRequest(input: {
   return { id: ref.id, ...data };
 }
 
-/**
- * The admin blocking off their own time directly (e.g. a part-time job
- * shift) — auto-approved immediately, no visitor and no approval email.
- */
+/** An owner schedule is approved immediately and does not send visitor email. */
 export async function createOwnerBlock(input: {
   date: string;
   startTime: string;
   endTime: string;
   label: string;
   titlePublic?: boolean;
+  blocksWholeDay?: boolean;
 }): Promise<Booking> {
+  const db = getDb();
   const now = new Date().toISOString();
-  const ref = getDb().collection(COLLECTION).doc();
+  const ref = db.collection(COLLECTION).doc();
   const data = {
     date: input.date,
     startTime: input.startTime,
@@ -219,14 +221,35 @@ export async function createOwnerBlock(input: {
     titlePublic: input.titlePublic === true,
     status: "approved" as BookingStatus,
     source: "owner" as BookingSource,
+    blocksWholeDay: input.blocksWholeDay === true,
     approveToken: generateToken(),
     rejectToken: generateToken(),
     titleToken: "",
     createdAt: now,
     updatedAt: now,
   };
-  await ref.set(data);
+  await db.runTransaction(async (transaction) => {
+    const guards = await readVisitorRangeGuard({ transaction, db, range: input, respectDayClosure: false });
+    touchVisitorRangeGuard(transaction, guards, now);
+    transaction.set(ref, data);
+  });
   return { id: ref.id, ...data };
+}
+
+export async function setOwnerWholeDayBlock(id: string, blocksWholeDay: boolean): Promise<void> {
+  const db = getDb();
+  const ref = db.collection(COLLECTION).doc(id);
+  await db.runTransaction(async (transaction) => {
+    const booking = (await transaction.get(ref)).data();
+    if (!booking || booking.source !== "owner" || !BLOCKING_STATUSES.includes(booking.status)) {
+      throw new Error("変更できる管理者の予定が見つかりません。");
+    }
+    if ((booking.blocksWholeDay === true) === blocksWholeDay) return;
+    const guards = await readDayGuards({ transaction, db, dates: occupiedDates(booking as TimeRangeLike) });
+    const updatedAt = new Date().toISOString();
+    touchVisitorRangeGuard(transaction, guards, updatedAt);
+    transaction.update(ref, { blocksWholeDay, updatedAt });
+  });
 }
 
 export async function getBooking(id: string): Promise<Booking | null> {
@@ -299,6 +322,10 @@ export async function setBookingStatus(id: string, status: BookingStatus): Promi
     // range. It must pass the same closure check as a fresh visitor request.
     if ((data.source ?? "visitor") === "visitor" && BLOCKING_STATUSES.includes(status) && !BLOCKING_STATUSES.includes(data.status)) {
       const guards = await readVisitorRangeGuard({ transaction, db, range: data as TimeRangeLike, excludeBookingId: id });
+      touchVisitorRangeGuard(transaction, guards, now);
+    }
+    if (isWholeDayOwnerEvent(data) !== isWholeDayOwnerEvent({ ...data, status })) {
+      const guards = await readDayGuards({ transaction, db, dates: occupiedDates(data as TimeRangeLike) });
       touchVisitorRangeGuard(transaction, guards, now);
     }
     transaction.update(ref, { status, updatedAt: now });

@@ -32,6 +32,13 @@ export default function OwnerScheduleForm({ initialMonth, today, maxDate }: { in
           <input type="checkbox" name="titlePublic" checked={isPublic} onChange={e => setIsPublic(e.target.checked)} className="mt-1 h-5 w-5 shrink-0 accent-blue-700" aria-describedby="title-privacy-help" />
           <span><span className="block font-semibold text-slate-900">予定名を公開する</span><span id="title-privacy-help" className="mt-1 block text-sm leading-relaxed text-slate-600">チェックすると、誰でも見られる日別画面に予定名が表示されます。登録後も変更できます。</span></span>
         </label>
+        <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-4">
+          <input type="checkbox" name="blocksWholeDay" className="mt-1 h-5 w-5 shrink-0 accent-blue-700" aria-describedby="whole-day-help" />
+          <span>
+            <span className="block font-semibold text-slate-900">大事な予定として終日予約を停止する</span>
+            <span id="whole-day-help" className="mt-1 block text-sm leading-relaxed text-slate-600">予定のある日は、どの時間帯も新しい予約を受け付けません。予定の時刻はそのまま記録されます。</span>
+          </span>
+        </label>
         <p className="text-sm text-slate-600" aria-live="polite">公開画面での表示：<strong className="break-words text-slate-900">{isPublic ? `予約済み · ${label.trim() || "予定名を入力してください"}` : "予約済み（予定名は表示しません）"}</strong></p>
         <div className="grid grid-cols-2 gap-3">
           <div><label htmlFor="startTime" className="field-label">開始時刻</label><select id="startTime" name="startTime" required value={startTime} onChange={e => setStartTime(e.target.value)} className="field-input"><option value="" disabled>選択</option>{times.map(t => <option key={t}>{t}</option>)}</select></div>

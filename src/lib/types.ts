@@ -22,6 +22,7 @@ export interface Booking {
   // meaningful (and only ever true) when titlePublicAllowed is true — the
   // admin can freely toggle this on/off within that constraint.
   titlePublic: boolean;
+  blocksWholeDay?: boolean; // Owner event closes each day it occupies to new visitor bookings.
   status: BookingStatus;
   source: BookingSource;
   approveToken: string;

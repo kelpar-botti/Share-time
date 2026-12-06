@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { getSyncState, reconcileMonth, validateMonthSnapshot } from '../src/lib/shift-sync/sync.mjs';
+import { getDayAvailability } from '../src/lib/day-availability/closure.mjs';
 
 const OWNER = 'owner@example.test';
 const NOW = '2026-10-15T00:00:00.000Z';
@@ -199,6 +200,23 @@ test('time correction preserves owner label, publication, creation time and capa
   assert.equal(updated.titlePublicAllowed, true);
   assert.equal(updated.createdAt, before.createdAt);
   assert.equal(updated.approveToken, before.approveToken);
+});
+
+test('rescheduled and cancelled important shifts update the dates they close', async () => {
+  const env = setup();
+  await sync(env);
+  const [shift] = env.bookings();
+  const key = 'bookings/' + shift.id;
+  env.records.set(key, { ...env.records.get(key), blocksWholeDay: true });
+  await sync(env, {
+    snapshot: snapshot([{ date: '2026-10-20', startTime: '22:00', endTime: '02:00' }]),
+    notification: notification('gmail-2', NOW),
+  });
+  assert.equal((await getDayAvailability(env.db, '2026-10-21')).closed, true);
+  assert.equal(env.records.get('dayAvailability/2026-10-21').revision, 1);
+  await sync(env, { snapshot: snapshot([]), notification: notification('gmail-3', '2026-10-15T00:00:01Z') });
+  assert.equal((await getDayAvailability(env.db, '2026-10-21')).closed, false);
+  assert.equal(env.records.get('dayAvailability/2026-10-21').revision, 2);
 });
 
 test('complete empty month cancels only future imported shifts and preserves past and unrelated data', async () => {

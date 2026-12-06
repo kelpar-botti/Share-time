@@ -40,36 +40,57 @@ export function occupiedDates(range) {
 }
 
 function publicDay(date, data) { return { date, closed: data?.closed === true }; }
+
+function bookingsStartingInRange(db, startDate, endDate) {
+  return db.collection('bookings').where('date', '>=', startDate).where('date', '<=', endDate);
+}
+
+export function isWholeDayOwnerEvent(booking) {
+  return booking.source === 'owner' && BLOCKING.has(booking.status) && booking.blocksWholeDay === true;
+}
+
 export async function getDayAvailability(db, date) {
-  requireDate(date);
-  const snapshot = await db.collection(GUARDS).doc(date).get();
-  return publicDay(date, snapshot.data());
+  const [availability] = await getDayAvailabilityRange(db, date, date);
+  return availability;
 }
 export async function getDayAvailabilityRange(db, startDate, endDate) {
   requireDate(startDate); requireDate(endDate);
   const span = (Date.parse(endDate) - Date.parse(startDate)) / DAY_MS;
   if (span < 0 || span > 370) throw new DayClosureError('invalid_range', '日付の範囲が正しくありません。');
-  const snapshots = await Promise.all(Array.from({ length: span + 1 }, (_, i) => {
-    const date = addDay(startDate, i);
-    return getDayAvailability(db, date);
-  }));
-  return snapshots;
+  const [days, bookings] = await Promise.all([
+    Promise.all(Array.from({ length: span + 1 }, async (_, i) => {
+      const date = addDay(startDate, i);
+      const snapshot = await db.collection(GUARDS).doc(date).get();
+      return publicDay(date, snapshot.data());
+    })),
+    bookingsStartingInRange(db, addDay(startDate, -1), endDate).get(),
+  ]);
+  const eventDates = new Set(bookings.docs.map(doc => doc.data()).filter(isWholeDayOwnerEvent).flatMap(occupiedDates));
+  return days.map(day => ({ date: day.date, closed: day.closed || eventDates.has(day.date) }));
 }
 
-/** Read all guards and conflicts before any writes. Reused by every visitor write path. */
-export async function readVisitorRangeGuard({ transaction, db, range, excludeBookingId }) {
-  const guards = [];
-  for (const date of occupiedDates(range)) {
+export async function readDayGuards({ transaction, db, dates }) {
+  return Promise.all(dates.map(async date => {
     const ref = db.collection(GUARDS).doc(date);
     const data = (await transaction.get(ref)).data();
-    if (data?.closed === true) throw new RangeUnavailableError('closed');
-    guards.push({ ref, date, data });
+    return { ref, date, data };
+  }));
+}
+
+/** Read all guards and conflicts before any writes. */
+export async function readVisitorRangeGuard({ transaction, db, range, excludeBookingId, respectDayClosure = true }) {
+  const dates = occupiedDates(range);
+  const guards = await readDayGuards({ transaction, db, dates });
+  if (respectDayClosure && guards.some(guard => guard.data?.closed === true)) {
+    throw new RangeUnavailableError('closed');
   }
-  const nearby = await transaction.get(db.collection('bookings').where('date', '>=', addDay(range.date, -1)).where('date', '<=', addDay(range.date, 1)));
-  for (const doc of nearby.docs) {
-    const booking = doc.data();
-    if (doc.id !== excludeBookingId && BLOCKING.has(booking.status) && overlaps(booking, range)) throw new RangeUnavailableError('taken');
+  const nearby = await transaction.get(bookingsStartingInRange(db, addDay(range.date, -1), dates.at(-1)));
+  const active = nearby.docs.filter(doc => doc.id !== excludeBookingId).map(doc => doc.data())
+    .filter(booking => BLOCKING.has(booking.status));
+  if (respectDayClosure && active.some(booking => isWholeDayOwnerEvent(booking) && occupiedDates(booking).some(date => dates.includes(date)))) {
+    throw new RangeUnavailableError('closed');
   }
+  if (active.some(booking => overlaps(booking, range))) throw new RangeUnavailableError('taken');
   return guards;
 }
 

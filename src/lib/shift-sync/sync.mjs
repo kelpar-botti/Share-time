@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { isWholeDayOwnerEvent, occupiedDates, readDayGuards, touchVisitorRangeGuard } from '../day-availability/closure.mjs';
 
 const PROVIDER = 'jobcan';
 const BOOKING_COLLECTION = 'bookings';
@@ -254,6 +255,7 @@ export async function reconcileMonth({ db, snapshot, notification, ownerEmail, l
     const result = { ...baseResult, conflicts: [] };
     const desiredIds = new Set(desired.map(shift => shift.id));
     const operations = [];
+    const changedClosureDates = new Set();
     for (const shift of desired) {
       const ref = collection.doc(shift.id);
       const doc = desiredDocs.get(shift.id);
@@ -284,7 +286,11 @@ export async function reconcileMonth({ db, snapshot, notification, ownerEmail, l
         const data = doc.data();
         if (data.date !== shift.date) fail(`deterministic booking date mismatch at ${shift.id}`);
         if (data.startTime !== shift.startTime || data.endTime !== shift.endTime || data.status !== 'approved') {
-          operations.push(['update', ref, { startTime: shift.startTime, endTime: shift.endTime, status: 'approved', updatedAt: at }]);
+          const update = { startTime: shift.startTime, endTime: shift.endTime, status: 'approved', updatedAt: at };
+          const updated = { ...data, ...update };
+          if (isWholeDayOwnerEvent(data)) occupiedDates(data).forEach(date => changedClosureDates.add(date));
+          if (isWholeDayOwnerEvent(updated)) occupiedDates(updated).forEach(date => changedClosureDates.add(date));
+          operations.push(['update', ref, update]);
           result.updated++;
         } else result.unchanged++;
       }
@@ -303,10 +309,13 @@ export async function reconcileMonth({ db, snapshot, notification, ownerEmail, l
     }
     for (const [id, imported] of existing) {
       if (imported.data.date < today || desiredIds.has(id) || imported.data.status === 'cancelled') continue;
+      if (isWholeDayOwnerEvent(imported.data)) occupiedDates(imported.data).forEach(date => changedClosureDates.add(date));
       operations.push(['update', collection.doc(id), { status: 'cancelled', updatedAt: at }]);
       result.cancelled++;
     }
     if (dryRun) return result;
+    const guards = await readDayGuards({ transaction, db, dates: [...changedClosureDates].sort() });
+    touchVisitorRangeGuard(transaction, guards, at);
     for (const [kind, ref, data] of operations) transaction[kind](ref, data);
     const nextProcessed = [...processed, event.id].slice(-1000);
     transaction.set(stateRef, {

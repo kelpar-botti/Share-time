@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { listBookings } from "@/lib/bookings";
-import { cancelBooking, updateOwnerTitleVisibility } from "@/lib/actions";
+import { cancelBooking, updateOwnerTitleVisibility, updateOwnerWholeDayBlock } from "@/lib/actions";
 import { addDays, currentMonthInJapan, formatJapaneseDate, isValidMonthString, OWNER_MAX_DAYS_AHEAD, todayInJapan } from "@/lib/date";
 import OwnerScheduleForm from "@/components/OwnerScheduleForm";
 import SubmitButton from "@/components/SubmitButton";
@@ -36,7 +36,18 @@ export default async function SchedulePage({ searchParams }: Props) {
         <div className="mb-4 flex items-center justify-between"><h2 id="upcoming-heading" className="section-title">登録済みの予定</h2><span className="text-sm text-slate-600">今後 {upcoming.length}件</span></div>
         {upcoming.length === 0 ? <p className="surface p-6 text-sm text-slate-600">まだ予定がありません。上のフォームから登録できます。</p> : <ul className="space-y-3">{upcoming.map(b => <li key={b.id} className="surface p-4 sm:p-5">
           <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="break-words font-semibold">{b.title || b.name}</h3><p className="mt-1 text-sm text-slate-600">{formatJapaneseDate(b.date)}<br />{b.startTime}〜{b.endTime <= b.startTime ? "翌日 " : ""}{b.endTime}</p></div><span className={`rounded-full px-3 py-1 text-xs font-semibold ${b.titlePublic ? "bg-blue-100 text-blue-800" : "bg-slate-100 text-slate-700"}`}>{b.titlePublic ? "予定名を公開中" : "予定名は非公開"}</span></div>
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3"><form action={updateOwnerTitleVisibility.bind(null, b.id, !b.titlePublic)}><SubmitButton className="button-secondary" pendingLabel="変更中…">{b.titlePublic ? "予定名を非公開にする" : "予定名を公開する"}</SubmitButton></form><form action={cancelBooking.bind(null, b.id)}><SubmitButton className="min-h-11 rounded-lg px-3 text-sm text-red-700 hover:bg-red-50" pendingLabel="取り消し中…">予定を取り消す</SubmitButton></form></div>
+          {b.blocksWholeDay && <p className="mt-3 text-sm font-medium text-slate-700">この予定の日は終日受付停止</p>}
+          <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-100 pt-3">
+            <form action={updateOwnerTitleVisibility.bind(null, b.id, !b.titlePublic)}>
+              <SubmitButton className="button-secondary" pendingLabel="変更中…">{b.titlePublic ? "予定名を非公開にする" : "予定名を公開する"}</SubmitButton>
+            </form>
+            <form action={updateOwnerWholeDayBlock.bind(null, b.id, !b.blocksWholeDay)}>
+              <SubmitButton className="button-secondary" pendingLabel="変更中…">{b.blocksWholeDay ? "この予定の終日停止を解除" : "この予定の日を終日停止"}</SubmitButton>
+            </form>
+            <form action={cancelBooking.bind(null, b.id)} className="sm:ml-auto">
+              <SubmitButton className="min-h-11 rounded-lg px-3 text-sm text-red-700 hover:bg-red-50" pendingLabel="取り消し中…">予定を取り消す</SubmitButton>
+            </form>
+          </div>
         </li>)}</ul>}
       </section>
     </div>

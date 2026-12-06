@@ -8,8 +8,8 @@ import {
   createBookingRequest,
   createOwnerBlock,
   getBooking,
-  isRangeAvailable,
   setBookingStatus,
+  setOwnerWholeDayBlock,
   setOwnerTitleVisibility,
   setTitlePublicAllowedByToken,
   setTitleVisibility,
@@ -230,6 +230,9 @@ export async function cancelBooking(id: string): Promise<void> {
   await setBookingStatus(id, "cancelled");
   revalidatePath("/admin");
   revalidatePath("/admin/schedule");
+  revalidatePath("/");
+  revalidatePath("/day");
+  revalidatePath("/book");
 }
 
 export async function adminSignOut(): Promise<void> {
@@ -239,6 +242,15 @@ export async function adminSignOut(): Promise<void> {
 export async function updateOwnerTitleVisibility(id: string, visible: boolean): Promise<void> {
   await requireAdmin();
   await setOwnerTitleVisibility(id, visible);
+  revalidatePath("/admin/schedule");
+  revalidatePath("/");
+  revalidatePath("/day");
+  revalidatePath("/book");
+}
+
+export async function updateOwnerWholeDayBlock(id: string, blocksWholeDay: boolean): Promise<void> {
+  await requireAdmin();
+  await setOwnerWholeDayBlock(id, blocksWholeDay);
   revalidatePath("/admin/schedule");
   revalidatePath("/");
   revalidatePath("/day");
@@ -259,6 +271,7 @@ export async function createOwnerScheduleBlocks(formData: FormData): Promise<voi
   const endTime = String(formData.get("endTime") ?? "");
   const enteredLabel = String(formData.get("label") ?? "").trim();
   const titlePublic = formData.get("titlePublic") === "on";
+  const blocksWholeDay = formData.get("blocksWholeDay") === "on";
   const label = enteredLabel || "予定あり";
   const rangeStart = String(formData.get("rangeStart") ?? "");
   const rangeEnd = String(formData.get("rangeEnd") ?? "");
@@ -317,19 +330,20 @@ export async function createOwnerScheduleBlocks(formData: FormData): Promise<voi
   const skipped: string[] = [];
 
   for (const date of validDates.sort()) {
-    const available = await isRangeAvailable(date, startTime, endTime, undefined, false);
-    if (!available) {
+    try {
+      await createOwnerBlock({ date, startTime, endTime, label, titlePublic, blocksWholeDay });
+      created += 1;
+    } catch (error) {
+      if (!(error instanceof RangeUnavailableError) || error.code !== "taken") throw error;
       skipped.push(date);
-      continue;
     }
-    await createOwnerBlock({ date, startTime, endTime, label, titlePublic });
-    created += 1;
   }
 
   revalidatePath("/admin/schedule");
 
   revalidatePath("/");
   revalidatePath("/day");
+  revalidatePath("/book");
 
   const skippedParam = skipped.length > 0 ? `&skipped=${encodeURIComponent(skipped.join(","))}` : "";
   redirect(scheduleUrl(`&created=${created}${skippedParam}&saved=${Date.now()}`));
