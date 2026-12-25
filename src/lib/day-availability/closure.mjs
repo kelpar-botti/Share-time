@@ -1,6 +1,16 @@
 const DAY_MS = 86400000;
 const GUARDS = 'dayAvailability';
 const BLOCKING = new Set(['pending', 'approved']);
+export const DEFAULT_TRAVEL_BUFFER_MINUTES = 10;
+
+function bufferRef(db) { return db.collection('bookingSettings').doc('travel'); }
+function validBuffer(value) { return Number.isInteger(value) && value >= 0 && value <= 120; }
+export async function getTravelBufferMinutes(db, transaction) {
+  const ref = bufferRef(db);
+  const snapshot = await (transaction ? transaction.get(ref) : ref.get());
+  const value = snapshot.data()?.minutes;
+  return validBuffer(value) ? value : DEFAULT_TRAVEL_BUFFER_MINUTES;
+}
 
 export class DayClosureError extends Error {
   constructor(code, message) { super(message); this.name = 'DayClosureError'; this.code = code; }
@@ -11,6 +21,7 @@ export class RangeUnavailableError extends DayClosureError {
       closed: 'この日は新しい予約の受付を停止しています。',
       taken: 'この時間はすでに予定が入っています。',
       expired: '受付期間内の開始時刻を選択してください。',
+      travel: '前後の予定との間に移動時間が必要です。',
     }[reason]);
   }
 }
@@ -36,7 +47,6 @@ function absoluteRange(range) {
   if (end <= start) end += 1440;
   return [day + start, day + end];
 }
-function overlaps(a, b) { const [as, ae] = absoluteRange(a); const [bs, be] = absoluteRange(b); return as < be && bs < ae; }
 
 /** Actual occupied dates in [start,end). A midnight end does not occupy the next day. */
 export function occupiedDates(range) {
@@ -57,6 +67,59 @@ export function isWholeDayOwnerEvent(booking) {
 
 export function isUntimedOwnerEvent(booking) {
   return booking.source === 'owner' && booking.timeUnspecified === true;
+}
+
+export async function getManualClosedDates(db, dates) {
+  const days = await Promise.all(dates.map(async date => {
+    const doc = await db.collection(GUARDS).doc(requireDate(date)).get();
+    return publicDay(date, doc.data());
+  }));
+  return days.filter(day => day.closed).map(day => day.date);
+}
+
+/** Shared by the public time picker and the transaction. Intervals are half-open.
+ * Pad only existing timed entries, never the proposed visit or a date-only closure. */
+export function reservationCalendar(bookings, manualClosedDates, bufferMinutes, respectDayClosure = true) {
+  const closedDates = new Set(manualClosedDates);
+  const busy = [];
+  for (const booking of bookings) {
+    if (!BLOCKING.has(booking.status)) continue;
+    if (respectDayClosure && isWholeDayOwnerEvent(booking)) {
+      for (const date of occupiedDates(booking)) closedDates.add(date);
+    }
+    if (isUntimedOwnerEvent(booking)) continue;
+    const [start, end] = absoluteRange(booking);
+    busy.push({ start, end, reason: 'taken' });
+    if (bufferMinutes) {
+      busy.push({ start: start - bufferMinutes, end: start, reason: 'travel' });
+      busy.push({ start: end, end: end + bufferMinutes, reason: 'travel' });
+    }
+  }
+  for (const date of closedDates) {
+    const start = Date.parse(`${date}T00:00:00Z`) / 60000;
+    busy.push({ start, end: start + 1440, reason: 'closed' });
+  }
+  return {
+    closedDates,
+    conflict(range) {
+      const [start, end] = absoluteRange(range);
+      let reason = null;
+      for (const block of busy) {
+        if (start >= block.end || end <= block.start) continue;
+        if (block.reason === 'closed') return 'closed';
+        if (reason !== 'taken') reason = block.reason;
+      }
+      return reason;
+    },
+    freeMinutes(date, time) {
+      const from = Date.parse(`${date}T00:00:00Z`) / 60000 + minutes(time);
+      let until = from + 1440;
+      for (const block of busy) {
+        if (block.end > from) until = Math.min(until, block.start);
+      }
+      return Math.max(0, until - from);
+    },
+  };
 }
 
 export async function getDayAvailability(db, date) {
@@ -88,21 +151,25 @@ export async function readDayGuards({ transaction, db, dates }) {
 }
 
 /** Read all guards and conflicts before any writes. */
-export async function readVisitorRangeGuard({ transaction, db, range, excludeBookingId, respectDayClosure = true }) {
+export async function readVisitorRangeGuard({ transaction, db, range, excludeBookingId, respectDayClosure = true, applyTravelBuffer = false }) {
   const dates = occupiedDates(range);
-  const guards = await readDayGuards({ transaction, db, dates });
+  const buffer = applyTravelBuffer ? await getTravelBufferMinutes(db, transaction) : 0;
+  const [start, end] = absoluteRange(range);
+  const dateAt = minute => new Date(minute * 60000).toISOString().slice(0, 10);
+  const first = dateAt(start - buffer);
+  const last = dateAt(end + buffer - 1);
+  // Also read adjacent guards when travel crosses midnight, so a concurrent
+  // booking there retries this transaction. Only touch dates actually occupied.
+  const guarded = [...new Set([first, ...dates, last])];
+  const allGuards = await readDayGuards({ transaction, db, dates: guarded });
+  const guards = allGuards.filter(guard => dates.includes(guard.date));
   if (respectDayClosure && guards.some(guard => guard.data?.closed === true)) {
     throw new RangeUnavailableError('closed');
   }
-  const nearby = await transaction.get(bookingsStartingInRange(db, addDay(range.date, -1), dates.at(-1)));
-  const active = nearby.docs.filter(doc => doc.id !== excludeBookingId).map(doc => doc.data())
-    .filter(booking => BLOCKING.has(booking.status));
-  if (respectDayClosure && active.some(booking => isWholeDayOwnerEvent(booking) && occupiedDates(booking).some(date => dates.includes(date)))) {
-    throw new RangeUnavailableError('closed');
-  }
-  if (active.some(booking => !isUntimedOwnerEvent(booking) && overlaps(booking, range))) {
-    throw new RangeUnavailableError('taken');
-  }
+  const nearby = await transaction.get(bookingsStartingInRange(db, addDay(first, -1), last));
+  const bookings = nearby.docs.filter(doc => doc.id !== excludeBookingId).map(doc => doc.data());
+  const conflict = reservationCalendar(bookings, [], buffer, respectDayClosure).conflict(range);
+  if (conflict) throw new RangeUnavailableError(conflict);
   return guards;
 }
 
@@ -127,6 +194,14 @@ export function createClosureService({ db, ownerEmail, clock = () => new Date() 
     return value.toISOString();
   };
   return {
+    async setTravelBufferMinutes(minutes) {
+      if (!validBuffer(minutes)) throw new DayClosureError('invalid_buffer', '移動時間は0〜120分の整数で指定してください。');
+      const ref = bufferRef(db);
+      const updatedAt = now();
+      await db.runTransaction(async transaction => {
+        if ((await transaction.get(ref)).data()?.minutes !== minutes) transaction.set(ref, { minutes, updatedAt });
+      });
+    },
     async setDatesClosed(selectedDates, closed) {
       const dates = normalizeDates(selectedDates);
       if (typeof closed !== 'boolean') throw new DayClosureError('invalid_input', '受付状態を選択してください。');

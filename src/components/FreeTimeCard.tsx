@@ -4,6 +4,7 @@ import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { addDays } from "@/lib/date";
 import { freeWindow, type PlanBlock } from "@/lib/free-window";
+import { completeCoachTask } from "@/lib/coach-activity";
 
 type Props = {
   blocks: (PlanBlock & { label: string })[];
@@ -17,6 +18,9 @@ const DEFAULTS = [5, 5, 10];
 const OPTIONS = Array.from({ length: 37 }, (_, i) => i * 5);
 const MINUTE = 60_000;
 const TOPICS = ["Cubase", "maimai", "動画編集"];
+const COACHES = ["music", "maimai", "video"];
+const SELECTED_KEY = "share-time:free-time:chosen:v1";
+type Selection = { topic: number; minutes: number; day: string };
 const TASKS = [
   { minutes: 45, ideas: [
     "制作中の8小節を複製し、ドラムだけ変えた2案を聴き比べて残す方を決めましょう。",
@@ -61,12 +65,20 @@ export default function FreeTimeCard({ blocks, nowMs, horizonDate }: Props) {
   const [buffers, setBuffers] = useState(DEFAULTS);
   const [canSave, setCanSave] = useState(true);
   const [topic, setTopic] = useState(0);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
 
   useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null");
       if (Array.isArray(saved) && saved.length === BUFFERS.length && saved.every(n => OPTIONS.includes(n))) {
         setBuffers(saved);
+      }
+      const prior = JSON.parse(localStorage.getItem(SELECTED_KEY) ?? "null");
+      if (prior && Number.isInteger(prior.topic) && TOPICS[prior.topic] &&
+        TASKS.some(t => t.minutes === prior.minutes) && typeof prior.day === "string") {
+        setSelection(prior);
       }
     } catch {
       setCanSave(false);
@@ -93,6 +105,33 @@ export default function FreeTimeCard({ blocks, nowMs, horizonDate }: Props) {
   }
 
   const today = jst(now).slice(0, 10);
+  const chosen = selection && (selection.day === today || selection.day === addDays(today, -1)) ? selection : null;
+  const chosenTask = chosen && TASKS.find(item => item.minutes === chosen.minutes);
+  function choose(value: Selection | null) {
+    setSelection(value);
+    setNotice("");
+    try {
+      if (value) localStorage.setItem(SELECTED_KEY, JSON.stringify(value));
+      else localStorage.removeItem(SELECTED_KEY);
+    } catch { setCanSave(false); }
+  }
+  async function complete() {
+    if (!chosen || saving) return;
+    setSaving(true);
+    try {
+      const result = await completeCoachTask(chosen.day, COACHES[chosen.topic] + "_" + chosen.minutes);
+      if (!result.saved) {
+        setNotice("選択日を確認し、課題を選び直してください。");
+        return;
+      }
+      choose(null);
+      setNotice(TOPICS[chosen.topic] + "の完了を保存しました。星の旅人を開くと取り込まれます。同日の同じ課題は1件として扱います。");
+    } catch {
+      setNotice("保存を確認できませんでした。ログインと通信を確認して再度お試しください。");
+    } finally {
+      setSaving(false);
+    }
+  }
   const midnight = Date.parse(`${today}T00:00:00+09:00`) + 24 * 60 * MINUTE;
   const total = buffers[0] + buffers[1] + buffers[2];
   const current = freeWindow(blocks, now, total, horizonDate);
@@ -156,7 +195,23 @@ export default function FreeTimeCard({ blocks, nowMs, horizonDate }: Props) {
         )}
       </div>
 
-      {task ? (
+      {chosen && chosenTask ? (
+        <div className="mt-3 rounded-xl border border-blue-200 p-3">
+          <p className="text-sm font-bold text-blue-800">
+            {chosen.day.slice(5).replace("-", "/")}の課題　{TOPICS[chosen.topic]} · 目安{chosen.minutes}分
+          </p>
+          <p className="mt-2 text-sm leading-relaxed">{chosenTask.ideas[chosen.topic]}</p>
+          <p className="mt-2 text-xs leading-relaxed text-slate-600">
+            実際に取り組んだら完了を記録してください。選択日と課題の種類が星の旅人とPCのコーチに共有されます。
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" disabled={saving} className="button-primary flex-1" onClick={complete}>
+              {saving ? "保存中…" : "完了を記録"}
+            </button>
+            <button type="button" disabled={saving} className="button-secondary" onClick={() => choose(null)}>選び直す</button>
+          </div>
+        </div>
+      ) : task ? (
         <div className="mt-2">
           <div className="flex flex-wrap items-center justify-between gap-x-2">
             <p className="text-sm font-bold text-blue-800">{TOPICS[topic]} · {task.minutes}分</p>
@@ -164,6 +219,8 @@ export default function FreeTimeCard({ blocks, nowMs, horizonDate }: Props) {
               onClick={() => setTopic(t => (t + 1) % TOPICS.length)}>別の候補 →</button>
           </div>
           <p className="text-sm leading-relaxed text-slate-800" aria-live="polite">{task.ideas[topic]}</p>
+          <button type="button" className="button-secondary mt-3 w-full"
+            onClick={() => choose({ topic, minutes: task.minutes, day: today })}>この課題を選ぶ</button>
         </div>
       ) : (
         <p className="mt-3 text-sm text-slate-700 wrap-anywhere">
@@ -174,6 +231,7 @@ export default function FreeTimeCard({ blocks, nowMs, horizonDate }: Props) {
         </p>
       )}
 
+      <p className="mt-2 text-sm leading-relaxed text-blue-800 empty:hidden" role="status">{notice}</p>
       <details className="mt-3 border-t border-slate-200 pt-1">
         <summary className="min-h-11 py-3 text-sm font-medium text-slate-700">
           準備・片付け・移動で {total}分

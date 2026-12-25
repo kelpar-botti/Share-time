@@ -1,0 +1,10 @@
+[Unit]
+Description=Share Time confirmed reservations list import only
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=185
+ExecStart=/usr/bin/python3 -B %h/.local/libexec/share-time-calendar/confirmed_only.py

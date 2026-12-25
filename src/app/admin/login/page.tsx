@@ -3,7 +3,7 @@ import { signIn } from "@/auth";
 
 export default async function AdminLoginPage({ searchParams }: { searchParams: Promise<{ returnTo?: string | string[] }> }) {
   const { returnTo } = await searchParams;
-  const redirectTo = typeof returnTo === "string" && /^\/admin\/driving-approvals\/[a-f0-9]{64}$/.test(returnTo)
+  const redirectTo = typeof returnTo === "string" && (returnTo === "/admin/connections" || /^\/admin\/driving-approvals\/[a-f0-9]{64}$/.test(returnTo))
     ? returnTo : "/admin";
   return (
     <main className="mx-auto w-full max-w-md flex-1 px-4 py-16 text-center">

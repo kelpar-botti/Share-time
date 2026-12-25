@@ -74,6 +74,7 @@ function setup() {
       if (id.endsWith("/mailer") || id === "./mailer") return new Proxy({}, { get: () => async () => { throw new Error("Unexpected email"); } });
       if (id.startsWith(".") || id.startsWith("@/")) {
         const base = id.startsWith("@/") ? path.join(root, "src", id.slice(2)) : path.resolve(path.dirname(filename), id);
+        if (id.endsWith("/availability/actions")) return load(base + ".ts");
         return load(base + (base.includes(`${path.sep}app${path.sep}`) || base.includes(`${path.sep}components${path.sep}`) ? ".tsx" : ".ts"));
       }
       return nodeRequire(id);
@@ -87,6 +88,8 @@ function setup() {
     records, revalidated,
     bookings: load(path.join(root, "src/lib/bookings.ts")),
     actions: load(path.join(root, "src/lib/actions.ts")),
+    availabilityActions: load(path.join(root, "src/app/admin/(protected)/availability/actions.ts")),
+    renderAvailability: async () => renderToStaticMarkup(await load(path.join(root, "src/app/admin/(protected)/availability/page.tsx")).default()),
     date: load(path.join(root, "src/lib/date.ts")),
     renderDashboard: async () => renderToStaticMarkup(await load(path.join(root, "src/app/admin/(protected)/page.tsx")).default()),
     renderDay: async date => renderToStaticMarkup(await load(path.join(root, "src/app/day/page.tsx")).default({ searchParams: Promise.resolve({ date }) })),
@@ -333,4 +336,86 @@ test("overnight preview, day view, receipt and status page agree; no email is re
   for (const [key, value] of Object.entries({ token: titleToken, newStartTime: "23:00", newEndTime: "01:00" })) form.set(key, value);
   await assert.rejects(env.actions.requestTimeChange(id, form), /REDIRECT:.*timeError=closed/);
   assert.match(await env.renderManage(id, titleToken, "closed"), /終日受付停止/);
+});
+
+test("administrator can save or disable travel time and visitors cannot post settings", async () => {
+  const env = setup();
+  const save = minutes => {
+    const form = new FormData();
+    form.set("minutes", minutes);
+    return env.availabilityActions.setTravelBuffer({}, form);
+  };
+  assert.match(await env.renderAvailability(), /name="minutes"[^>]*value="10"|value="10"[^>]*name="minutes"/);
+  for (const value of ["", "-1", "1e2", "3.5", "121"]) assert.equal((await save(value)).error, true);
+  assert.match((await save("21")).message, /21分/);
+  assert.match(await env.renderAvailability(), /value="21"/);
+  assert.match(await env.renderDay("2026-10-02"), /前後各21分/);
+  assert.ok(env.revalidated.includes("/day"));
+  assert.match((await save("0")).message, /オフ/);
+  assert.doesNotMatch(await env.renderDay("2026-10-02"), /移動時間/);
+  env.signOut();
+  await assert.rejects(save("60"), /管理者/);
+  assert.doesNotMatch(await env.renderDay("2026-10-02"), /前後各60分/);
+});
+
+test("day timeline links and time picker offer the same starts and omit ends blocked by travel", async () => {
+  const env = setup();
+  const date = "2026-10-02";
+  env.records.set("google", { date, source: "owner", status: "approved", startTime: "10:00", endTime: "11:00", title: "GooglePrivate", syncProvider: "google" });
+  env.records.set("next", { date: "2026-10-03", source: "owner", status: "approved", startTime: "00:00", endTime: "06:00", title: "OtherPrivate" });
+  const html = await env.renderDay(date);
+  assert.match(html, /予約できる時間帯/);
+  assert.match(html, /00:00〜09:30/);
+  assert.match(html, /11:30〜23:30/);
+  assert.match(html, /href="\/book\?date=2026-10-02&amp;start=11:30"/);
+  assert.doesNotMatch(html, /GooglePrivate|OtherPrivate/);
+  const form = await env.renderBook(date, { start: "11:30" });
+  const startOptions = form.match(/name="startTime"[^>]*>(.*?)<\/select>/)?.[1];
+  const endOptions = form.match(/name="endTime"[^>]*>(.*?)<\/select>/)?.[1];
+  assert.match(startOptions, /value="11:30" selected/);
+  assert.doesNotMatch(startOptions, /09:30|10:00|11:00|23:30/);
+  assert.match(endOptions, /23:30/);
+  assert.doesNotMatch(endOptions, /翌日|00:00|11:30/);
+  assert.doesNotMatch(form, /GooglePrivate|OtherPrivate/);
+  const request = new FormData();
+  for (const [key, value] of Object.entries({ date, startTime: "11:00", endTime: "11:30", name: "Guest", message: "visit" })) request.set(key, value);
+  await assert.rejects(env.actions.submitBookingRequest(request), /REDIRECT:.*error=travel/);
+  assert.match(await env.renderBook(date, { error: "travel" }), /前後の予定との間に移動時間/);
+});
+
+test("no timeline or booking link is offered on a closed day, and no form is shown on a fully occupied day", async () => {
+  const env = setup();
+  const date = "2026-10-02";
+  const event = await env.bookings.createOwnerBlock({ date, startTime: "00:00", endTime: "23:59", label: "private" });
+  const day = await env.renderDay(date);
+  assert.match(day, /予約できる空きがありません/);
+  assert.doesNotMatch(day, /href="\/book\?/);
+  assert.doesNotMatch(await env.renderBook(date), /name="startTime"/);
+  await env.actions.updateOwnerWholeDayBlock(event.id, true);
+  const closed = await env.renderDay(date);
+  assert.match(closed, /終日受付停止<\/p>/);
+  assert.doesNotMatch(closed, /予約できる時間帯|href="\/book\?/);
+});
+
+test("ongoing overnight changes can keep their start and extend only up to the next travel boundary", async () => {
+  const env = setup();
+  env.records.set("ongoing", {
+    date: "2026-09-30", startTime: "23:00", endTime: "09:30", status: "approved",
+    source: "visitor", titleToken: "change-test",
+  });
+  env.records.set("lesson", { date: "2026-10-01", startTime: "10:10", endTime: "11:00", status: "approved", source: "owner" });
+  const html = await env.renderManage("ongoing", "change-test");
+  assert.match(html, /value="23:00" selected/);
+  const ends = html.match(/name="newEndTime"[^>]*>(.*?)<\/select>/)?.[1];
+  assert.match(ends, /翌日 09:30/);
+  assert.match(ends, /翌日 10:00/);
+  assert.doesNotMatch(ends, /翌日 09:00|翌日 10:30/);
+  const form = new FormData();
+  form.set("minutes", "11");
+  await env.availabilityActions.setTravelBuffer({}, form);
+  const change = new FormData();
+  for (const [key, value] of Object.entries({ token: "change-test", newStartTime: "23:00", newEndTime: "10:00" })) change.set(key, value);
+  await assert.rejects(env.actions.requestTimeChange("ongoing", change), /timeError=travel/);
+  assert.equal(env.records.get("ongoing").status, "approved");
+  assert.match(await env.renderManage("ongoing", "change-test", "travel"), /前後の予定との間に移動時間/);
 });

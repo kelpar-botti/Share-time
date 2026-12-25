@@ -7,6 +7,22 @@ import { createClosureService, DayClosureError } from "@/lib/day-availability/cl
 
 export type ActionState = { message: string; error?: boolean };
 
+export async function setTravelBuffer(_state: ActionState, form: FormData): Promise<ActionState> {
+  await requireAdmin();
+  const raw = form.get("minutes");
+  if (typeof raw !== "string" || !/^\d{1,3}$/.test(raw)) {
+    return { error: true, message: "移動時間は0〜120分の整数で指定してください。" };
+  }
+  const minutes = Number(raw);
+  try {
+    await createClosureService({ db: getDb(), ownerEmail: process.env.ADMIN_EMAIL! }).setTravelBufferMinutes(minutes);
+    for (const path of ["/admin/availability", "/admin", "/day", "/book"]) revalidatePath(path);
+    return { message: minutes ? `予定の前後にそれぞれ${minutes}分を確保します。` : "移動時間の確保をオフにしました。" };
+  } catch (error) {
+    return { error: true, message: error instanceof DayClosureError ? error.message : "移動時間を保存できませんでした。再度お試しください。" };
+  }
+}
+
 export async function setManualDayClosure(closed: boolean, _state: ActionState, form: FormData): Promise<ActionState> {
   await requireAdmin();
   try {

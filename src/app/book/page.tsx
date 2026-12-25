@@ -4,10 +4,8 @@ import { AdminLoginLink } from "@/components/AdminLoginLink";
 import BookingTimeFields from "@/components/BookingTimeFields";
 import SubmitButton from "@/components/SubmitButton";
 import { submitBookingRequest } from "@/lib/actions";
-import { getBookingsVisibleOnDate } from "@/lib/bookings";
+import { getVisitorDayPlan } from "@/lib/bookings";
 import { formatJapaneseDate, formatTimeRange, isValidDateString, MAX_DAYS_AHEAD, visitorStartTimes } from "@/lib/date";
-import { getDb } from "@/lib/firebase-admin";
-import { getDayAvailability } from "@/lib/day-availability/closure.mjs";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +21,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   closed: "選択した日程には終日受付停止の日が含まれます。別の日をお選びください。",
   titleRequired: "予定名を公開する場合は、予定名を入力してください。",
   expired: "開始時刻が過ぎました。もう一度、時刻をお選びください。",
+  travel: "前後の予定との間に移動時間が必要です。別の時間をお選びください。",
 };
 
 export default async function BookPage({ searchParams }: Props) {
@@ -32,8 +31,7 @@ export default async function BookPage({ searchParams }: Props) {
     redirect("/");
   }
 
-  const starts = visitorStartTimes(date);
-  if (!starts.length) {
+  if (!visitorStartTimes(date).length) {
     return (
       <main className="mx-auto w-full max-w-md flex-1 px-4 py-8">
         <h1 className="text-xl font-bold">この日の受付時間外です</h1>
@@ -46,21 +44,18 @@ export default async function BookPage({ searchParams }: Props) {
       </main>
     );
   }
-  const [visible, availability] = await Promise.all([
-    getBookingsVisibleOnDate(date),
-    getDayAvailability(getDb(), date),
-  ]);
+  const { visible, closed, starts, maxMinutes, bufferMinutes } = await getVisitorDayPlan(date);
   const errorMessage = error ? ERROR_MESSAGES[error] : undefined;
   const timedBookings = visible.filter(booking => !booking.timeUnspecified);
 
-  if (availability.closed) {
+  if (closed || !starts.length) {
     return (
       <main className="mx-auto w-full max-w-md flex-1 px-4 py-8">
         <Link href={`/day?date=${date}`} className="text-sm text-blue-600 hover:underline">← 予約状況に戻る</Link>
-        <h1 className="mt-4 text-xl font-bold">終日受付停止</h1>
+        <h1 className="mt-4 text-xl font-bold">{closed ? "終日受付停止" : "予約できる空きがありません"}</h1>
         <p className="mt-2 text-gray-600">{formatJapaneseDate(date)}</p>
         <p className="mt-4 rounded-lg border border-slate-300 bg-slate-100 px-4 py-3 text-sm text-slate-700">
-          この日は新しい予約の受付を停止しています。別の日をお選びください。
+          {closed ? "この日は新しい予約の受付を停止しています。" : "この日は30分単位で選べる時間帯がありません。"}別の日をお選びください。
         </p>
         {errorMessage && <p role="alert" className="mt-4 text-sm text-red-700">{errorMessage}</p>}
         <Link href={`/?month=${date.slice(0, 7)}`} className="button-primary mt-5 w-full">別の日を選ぶ</Link>
@@ -77,7 +72,7 @@ export default async function BookPage({ searchParams }: Props) {
       <h1 className="text-xl font-bold mt-3 mb-1">予約を申請する</h1>
       <p className="text-gray-600 mb-1">{formatJapaneseDate(date)}</p>
       <p className="text-sm text-slate-600 mb-4">
-        日本時間で30分ごとに選べます。翌日までの予約にも対応しています。
+        日本時間で30分ごとに選べます。{bufferMinutes > 0 && `予定の前後各${bufferMinutes}分は移動時間として確保しています。`}
       </p>
 
       <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-3 py-2 mb-6">
@@ -120,6 +115,7 @@ export default async function BookPage({ searchParams }: Props) {
         <BookingTimeFields
           key={`${date}-${starts[0]}-${start}-${end}`}
           starts={starts}
+          maxMinutes={maxMinutes}
           initialStart={start}
           initialEnd={end}
         />

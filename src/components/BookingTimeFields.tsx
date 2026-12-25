@@ -1,17 +1,18 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { formatDuration, formatTimeRange, generateTimeOptions } from "@/lib/date";
+import { durationMinutes, formatDuration, formatTimeRange, generateTimeOptions } from "@/lib/date";
 
 type Props = {
   starts: string[];
+  maxMinutes: Record<string, number>;
   initialStart?: string;
   initialEnd?: string;
   changing?: boolean;
   ongoingEnds?: string[];
 };
 
-export default function BookingTimeFields({ starts, initialStart = "", initialEnd = "", changing = false, ongoingEnds = [] }: Props) {
+export default function BookingTimeFields({ starts, maxMinutes, initialStart = "", initialEnd = "", changing = false, ongoingEnds = [] }: Props) {
   const [start, setStart] = useState(starts.includes(initialStart) ? initialStart : "");
   const [end, setEnd] = useState(initialEnd);
   const startField = useRef<HTMLSelectElement>(null);
@@ -25,7 +26,13 @@ export default function BookingTimeFields({ starts, initialStart = "", initialEn
   }, []);
   const startId = changing ? "newStartTime" : "startTime";
   const endId = changing ? "newEndTime" : "endTime";
-  const ends = (value: string) => value === initialStart && ongoingEnds.length ? ongoingEnds : generateTimeOptions();
+  const ends = (value: string) => {
+    if (!value) return generateTimeOptions();
+    const options = value === initialStart && ongoingEnds.length ? ongoingEnds : generateTimeOptions();
+    const duration = (time: string) => durationMinutes(value, time);
+    return options.filter(time => time !== value && duration(time) <= maxMinutes[value])
+      .sort((a, b) => duration(a) - duration(b));
+  };
   const choices = ends(start);
   const selectedEnd = choices.includes(end) && end !== start ? end : "";
   return (
@@ -53,7 +60,7 @@ export default function BookingTimeFields({ starts, initialStart = "", initialEn
           >
             <option value="" disabled>選択</option>
             {choices.map(time => (
-              <option key={time} value={time} disabled={time === start}>{time < start ? "翌日 " : ""}{time}</option>
+              <option key={time} value={time}>{time < start ? "翌日 " : ""}{time}</option>
             ))}
           </select>
         </div>
@@ -61,7 +68,8 @@ export default function BookingTimeFields({ starts, initialStart = "", initialEn
       <p id="time-preview" aria-live="polite" className="mt-3 rounded-xl bg-blue-50 px-3 py-3 text-sm text-blue-900">
         {start && selectedEnd
           ? <strong>{formatTimeRange(start, selectedEnd)}（{formatDuration(start, selectedEnd)}）</strong>
-          : "日をまたぐ場合は、終了時刻に「翌日」と表示された時間をお選びください。"}
+          : start ? "終了時刻をお選びください。日をまたぐ時刻には「翌日」と表示されます。"
+            : "開始時刻を選ぶと、予約できる終了時刻が表示されます。"}
       </p>
     </div>
   );

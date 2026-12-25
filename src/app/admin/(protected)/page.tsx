@@ -2,10 +2,11 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import FreeTimeCard from "@/components/FreeTimeCard";
+import WeeklyReport from "@/components/WeeklyReport";
 import MonthDensityCalendar from "@/components/MonthDensityCalendar";
 import { calendarOccupancy, listBookings } from "@/lib/bookings";
 import { getDb } from "@/lib/firebase-admin";
-import { getDayAvailabilityRange } from "@/lib/day-availability/closure.mjs";
+import { getDayAvailabilityRange, getTravelBufferMinutes } from "@/lib/day-availability/closure.mjs";
 import { approveBooking, hideBookingTitle, rejectBooking, showBookingTitle } from "@/lib/actions";
 import { addDays, addMonths, formatJapaneseDate, formatTimeRange, todayInJapan } from "@/lib/date";
 import type { Booking, BookingStatus } from "@/lib/types";
@@ -149,13 +150,15 @@ export default async function AdminPage() {
   const session = await auth();
   if (!session?.user?.email || session.user.email !== process.env.ADMIN_EMAIL) redirect("/admin/login");
   const today = todayInJapan();
-  const horizonDate = addDays(today, 6);
+  const horizonDate = addDays(today, 7);
   const month = today.slice(0, 7);
   const db = getDb();
-  const [all, availability, checks] = await Promise.all([
+  const [all, availability, checks, bufferMinutes, imports] = await Promise.all([
     listBookings(),
-    getDayAvailabilityRange(db, today, horizonDate),
+    getDayAvailabilityRange(db, addDays(today, -1), horizonDate),
     db.getAll(...[month, addMonths(month, 1)].map(key => db.collection("shiftRefresh").doc(key))),
+    getTravelBufferMinutes(db),
+    db.getAll(...["google-freebusy","takasaki-motor-school"].map(key => db.collection("calendarImports").doc(key))),
   ]);
   const bookings = all.filter(b => b.source === "visitor");
   const yesterday = addDays(today, -1);
@@ -191,6 +194,13 @@ export default async function AdminPage() {
           </ul>
         </section>
       )}
+      <div className="flex flex-wrap gap-2">
+        <Link href="/admin/connections" className="button-secondary">カレンダー連携・通知</Link>
+        <Link href="/admin/availability" className="button-secondary">移動時間（{bufferMinutes}分）</Link>
+        <a href="#weekly" className="button-secondary">週間レポート</a>
+      </div>
+      {imports.some(s => s.data()?.ok === false || s.data()?.pending > 0) &&
+        <Link href="/admin/connections" className="block rounded-xl bg-amber-50 p-3 text-sm text-amber-950">未反映または再確認中の予定があります。連携状況を確認する →</Link>}
       <FreeTimeCard blocks={blocks} nowMs={Date.now()} horizonDate={horizonDate} />
       <details className="surface px-4 py-2 text-sm text-slate-700" open={checks.some(c => c.data()?.ok === false || c.data()?.conflicts > 0)}>
         <summary className="min-h-11 py-3 font-semibold">確定シフトの自動照合</summary>
@@ -211,6 +221,7 @@ export default async function AdminPage() {
           </div>;
         })}
       </details>
+      <div id="weekly"><WeeklyReport blocks={blocks} today={today} nowMs={Date.now()} bufferMinutes={bufferMinutes} /></div>
       <Link
         href="/admin/schedule"
         className="button-primary w-full"

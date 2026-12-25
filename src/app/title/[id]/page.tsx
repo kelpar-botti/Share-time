@@ -1,9 +1,9 @@
 import Link from "next/link";
 import BookingTimeFields from "@/components/BookingTimeFields";
 import SubmitButton from "@/components/SubmitButton";
-import { getBookingByTitleToken } from "@/lib/bookings";
+import { getBookingByTitleToken, getVisitorDayPlan } from "@/lib/bookings";
 import { requestTimeChange, updateMyTitlePublicAllowed } from "@/lib/actions";
-import { formatJapaneseDate, formatTimeRange, visitorChangeOptions } from "@/lib/date";
+import { formatJapaneseDate, formatTimeRange } from "@/lib/date";
 
 type Props = {
   params: Promise<{ id: string }>;
@@ -16,6 +16,7 @@ const TIME_ERROR_MESSAGES: Record<string, string> = {
   taken: "その時間帯は他の予約と重なっています。別の時間をお選びください。",
   closed: "選択した日程に終日受付停止の日が含まれています。受付停止の日を含む変更はできません。",
   expired: "変更できる時間を過ぎています。受付時間内の時刻をお選びください。",
+  travel: "前後の予定との間に移動時間が必要です。別の時間をお選びください。",
 };
 
 const STATUS_LABELS = {
@@ -58,7 +59,7 @@ export default async function ManageBookingPage({ params, searchParams }: Props)
     return <InvalidLink />;
   }
 
-  const { starts, ongoingEnds } = visitorChangeOptions(booking);
+  const plan = booking.status === "approved" ? await getVisitorDayPlan(booking.date, booking) : null;
   const timeErrorMessage = timeError ? TIME_ERROR_MESSAGES[timeError] : undefined;
 
   return (
@@ -118,19 +119,21 @@ export default async function ManageBookingPage({ params, searchParams }: Props)
           </p>
         )}
 
-        {booking.status === "approved" && starts.length > 0 ? (
+        {plan && plan.starts.length > 0 ? (
           <>
             <p className="text-xs text-gray-500 mb-3">
               延長・短縮のどちらも可能です。変更すると「承認待ち」に戻り、管理者の再承認が必要になります。
+              {plan.bufferMinutes > 0 && `予定の前後各${plan.bufferMinutes}分は移動時間として確保しています。`}
             </p>
             <form action={requestTimeChange.bind(null, id)} className="space-y-3">
               <input type="hidden" name="token" value={token} />
               <BookingTimeFields
                 key={booking.updatedAt}
-                starts={starts}
+                starts={plan.starts}
+                maxMinutes={plan.maxMinutes}
                 initialStart={booking.startTime}
                 initialEnd={booking.endTime}
-                ongoingEnds={ongoingEnds}
+                ongoingEnds={plan.ongoingEnds}
                 changing
               />
               <SubmitButton pendingLabel="申請中…">この時間に変更を申請する</SubmitButton>
@@ -138,7 +141,9 @@ export default async function ManageBookingPage({ params, searchParams }: Props)
           </>
         ) : (
           <p className="text-gray-400 text-sm">
-            {STATUS_NOTES[booking.status] ?? "この予約の変更受付は終了しました。"}
+            {STATUS_NOTES[booking.status] ?? (plan?.inWindow
+              ? "この日は変更できる時間帯がありません。現在の予約は維持されます。"
+              : "この予約の変更受付は終了しました。")}
           </p>
         )}
       </section>

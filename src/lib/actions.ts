@@ -213,6 +213,7 @@ export async function requestTimeChange(id: string, formData: FormData): Promise
       taken: "taken",
       closed: "closed",
       expired: "expired",
+      travel: "travel",
     };
     backTo(errorParam[result.reason]);
     return;

@@ -175,8 +175,12 @@ export function formatTimeRange(start: string, end: string): string {
   return `${start}〜${crossesMidnight(start, end) ? "翌日 " : ""}${end}`;
 }
 
+export function durationMinutes(start: string, end: string): number {
+  return (timeToMinutes(end) - timeToMinutes(start) + 1440) % 1440;
+}
+
 export function formatDuration(start: string, end: string): string {
-  const total = (timeToMinutes(end) - timeToMinutes(start) + 1440) % 1440;
+  const total = durationMinutes(start, end);
   const hours = Math.floor(total / 60);
   const minutes = total % 60;
   return `${hours ? `${hours}時間` : ""}${minutes || !hours ? `${minutes}分` : ""}`;

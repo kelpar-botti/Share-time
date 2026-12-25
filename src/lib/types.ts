@@ -26,6 +26,7 @@ export interface Booking {
   timeUnspecified?: boolean; // Owner event with no scheduled start or end time.
   status: BookingStatus;
   source: BookingSource;
+  syncProvider?: string;
   approveToken: string;
   rejectToken: string;
   // Lets the requester themselves revisit /title/[id] later and change

@@ -1,8 +1,7 @@
 import Link from "next/link";
 import { AdminLoginLink } from "@/components/AdminLoginLink";
-import { getBookingsVisibleOnDate } from "@/lib/bookings";
-import { getDb } from "@/lib/firebase-admin";
-import { getDayAvailability } from "@/lib/day-availability/closure.mjs";
+import DayAvailability from "@/components/DayAvailability";
+import { getVisitorDayPlan } from "@/lib/bookings";
 import {
   addDays,
   daysFromToday,
@@ -11,7 +10,6 @@ import {
   isValidDateString,
   MAX_DAYS_AHEAD,
   todayInJapan,
-  visitorStartTimes,
 } from "@/lib/date";
 
 export const dynamic = "force-dynamic";
@@ -26,16 +24,12 @@ export default async function DayPage({ searchParams }: Props) {
   const date = isValidDateString(params.date) ? params.date : today;
   const offset = daysFromToday(date);
 
-  const [visible, availability] = await Promise.all([
-    getBookingsVisibleOnDate(date),
-    getDayAvailability(getDb(), date),
-  ]);
+  const { visible, closed, inWindow, starts, bufferMinutes } = await getVisitorDayPlan(date);
 
   const prevDate = addDays(date, -1);
   const nextDate = addDays(date, 1);
   const canGoPrev = offset > 0;
   const canGoNext = offset < MAX_DAYS_AHEAD;
-  const hasStarts = visitorStartTimes(date).length > 0;
 
   return (
     <main className="mx-auto w-full max-w-2xl flex-1 px-4 py-8">
@@ -45,8 +39,8 @@ export default async function DayPage({ searchParams }: Props) {
       <p className="eyebrow mt-5"><Link href="/" aria-label="Share Time：カレンダーに戻る" className="inline-flex min-h-11 items-center rounded hover:underline">SHARE TIME</Link></p>
       <h1 className="text-2xl font-bold mt-2 mb-1">この日の予定</h1>
       <p className="text-sm text-gray-500 mb-6">
-        {availability.closed ? "この日は終日、新しい予約の受付を停止しています。"
-          : hasStarts ? "空いている時間帯を選んで予約を申請できます。時刻は日本時間です。"
+        {closed ? "この日は終日、新しい予約の受付を停止しています。"
+          : inWindow ? "時刻は日本時間です。"
           : "この日は受付時間外です。別の日をお選びください。"}
       </p>
 
@@ -78,7 +72,9 @@ export default async function DayPage({ searchParams }: Props) {
         )}
       </div>
 
-      {availability.closed && (
+      {!closed && inWindow && <DayAvailability date={date} starts={starts} bufferMinutes={bufferMinutes} />}
+
+      {closed && (
         <div className="mb-5 rounded-lg border border-slate-300 bg-slate-100 px-4 py-3 text-slate-700">
           <p className="font-semibold">終日受付停止</p>
           <p className="mt-1 text-sm">この日は新しい予約を申請できません。別の日をお選びください。</p>
@@ -107,7 +103,7 @@ export default async function DayPage({ searchParams }: Props) {
         )}
       </div>
 
-      {!availability.closed && hasStarts && (
+      {starts.length > 0 && (
         <Link href={`/book?date=${date}`} className="button-primary w-full">
           この日の予約を申請する
         </Link>

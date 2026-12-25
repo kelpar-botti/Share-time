@@ -187,9 +187,12 @@ test('time changes distinguish an occupied slot from a full-day closure', async 
   const env = setup();
   const booking = await env.bookings.createBookingRequest(request());
   await env.bookings.setBookingStatus(booking.id, 'approved');
-  await env.bookings.createBookingRequest(request({ startTime: '14:00', endTime: '14:30' }));
-  const result = await env.bookings.updateBookingTimeByToken(booking.id, booking.titleToken, '13:00', '14:30');
+  await env.bookings.createBookingRequest(request({ startTime: '14:30', endTime: '15:00' }));
+  const buffered = await env.bookings.updateBookingTimeByToken(booking.id, booking.titleToken, '13:00', '14:30');
+  assert.equal(buffered.reason, 'travel');
+  const result = await env.bookings.updateBookingTimeByToken(booking.id, booking.titleToken, '13:00', '15:00');
   assert.equal(result.reason, 'taken');
+  assert.equal((await env.bookings.getBooking(booking.id)).status, 'approved');
 });
 
 test('booking transaction retries and refuses when date closes between guard read and write', async () => {
@@ -294,4 +297,108 @@ test('a whole-day event closes days it occupies including overnight carryover', 
   ]);
   await assert.rejects(env.bookings.createBookingRequest(request({ startTime: '09:00', endTime: '10:00' })), { code: 'closed' });
   await env.bookings.createBookingRequest(request({ date: '2026-10-22', startTime: '09:00', endTime: '10:00' }));
+});
+
+test('travel buffer defaults to 10, persists integer minutes from 0 through 120, and never edits bookings', async () => {
+  const env = setup();
+  assert.equal(await closure.getTravelBufferMinutes(env.db), 10);
+  const booking = await env.bookings.createBookingRequest(request());
+  const before = structuredClone(bookingRecords(env));
+  for (const invalid of [-1, 121, 0.5, NaN, Infinity, '10', null, true]) {
+    await assert.rejects(env.service.setTravelBufferMinutes(invalid), { code: 'invalid_buffer' });
+  }
+  for (const minutes of [120, 7, 0]) {
+    await env.service.setTravelBufferMinutes(minutes);
+    assert.equal(await closure.getTravelBufferMinutes(env.db), minutes);
+    assert.deepEqual(bookingRecords(env), before);
+  }
+  await env.bookings.createBookingRequest(request({ startTime: '14:00', endTime: '14:30' }));
+  await env.service.setTravelBufferMinutes(120);
+  assert.equal((await env.bookings.respondToBookingByToken(booking.id, booking.approveToken, 'approve')).ok, true);
+});
+
+test('a single buffer applies to both sides of owner, synced and pending plans, with exact equality allowed', async () => {
+  for (const source of [
+    { source: 'visitor', status: 'pending' },
+    { source: 'owner', status: 'approved' },
+    { source: 'owner', status: 'approved', syncProvider: 'google' },
+    { source: 'owner', status: 'approved', syncProvider: 'jobcan' },
+  ]) {
+    const env = setup();
+    const date = '2026-10-20';
+    env.records.set('bookings/other', { ...source, date, startTime: '12:10', endTime: '12:50' });
+    const available = (start, end) => env.bookings.isRangeAvailable(date, start, end);
+    assert.equal(await available('11:00', '12:00'), true);
+    assert.equal(await available('13:00', '14:00'), true);
+    await env.service.setTravelBufferMinutes(11);
+    assert.equal(await available('11:00', '12:00'), false);
+    assert.equal(await available('13:00', '14:00'), false);
+    await assert.rejects(env.bookings.createBookingRequest(request({ startTime: '11:00', endTime: '12:00' })), { code: 'travel' });
+    await assert.rejects(env.bookings.createBookingRequest(request()), { code: 'travel' });
+    await env.service.setTravelBufferMinutes(10);
+    await env.bookings.createBookingRequest(request({ startTime: '11:00', endTime: '12:00' }));
+    await env.bookings.createBookingRequest(request());
+  }
+});
+
+test('travel checks include distant overnight carryover and a shift just beyond the following midnight', async () => {
+  const env = setup();
+  const date = '2026-10-20';
+  await env.service.setTravelBufferMinutes(120);
+  await env.bookings.createOwnerBlock({ date: '2026-10-18', startTime: '23:30', endTime: '23:00', label: 'late' });
+  await env.bookings.createOwnerBlock({ date: '2026-10-22', startTime: '00:30', endTime: '01:00', label: 'early' });
+  const plan = await env.bookings.getVisitorDayPlan(date);
+  assert.equal(plan.starts[0], '01:00');
+  assert.equal(plan.maxMinutes['23:30'], 23 * 60);
+  await assert.rejects(env.bookings.createBookingRequest(request({ startTime: '00:30', endTime: '01:00' })), { code: 'travel' });
+  await assert.rejects(env.bookings.createBookingRequest(request({ startTime: '23:30', endTime: '23:00' })), { code: 'travel' });
+  await env.bookings.createBookingRequest(request({ startTime: '01:00', endTime: '01:30' }));
+  await env.bookings.createBookingRequest(request({ startTime: '23:30', endTime: '22:30' }));
+});
+
+test('midnight buffers account for adjacent visits without extending untimed or manual closures', async () => {
+  const env = setup();
+  const date = '2026-10-20';
+  await env.bookings.createOwnerBlock({ date: '2026-10-19', startTime: '', endTime: '', blocksWholeDay: true, label: 'untimed' });
+  await env.service.setDatesClosed(['2026-10-21'], true);
+  await env.bookings.createBookingRequest(request({ startTime: '00:00', endTime: '01:00' }));
+  const plan = await env.bookings.getVisitorDayPlan(date);
+  assert.equal(plan.maxMinutes['23:30'], 30);
+  await env.bookings.createBookingRequest(request({ startTime: '23:30', endTime: '00:00' }));
+  assert.equal(env.records.get('dayAvailability/2026-10-21').closed, true);
+  await env.service.setDatesClosed(['2026-10-21'], false);
+  const tomorrow = await env.bookings.getVisitorDayPlan('2026-10-21');
+  assert.equal(tomorrow.starts[0], '00:30');
+  assert.equal(tomorrow.visible.length, 0);
+  await assert.rejects(env.bookings.createBookingRequest(request({ date: '2026-10-21', startTime: '00:00', endTime: '00:30' })), { code: 'travel' });
+});
+
+test('only visitor requests and changes use the buffer; owner entries and cancelled visits do not reserve travel', async () => {
+  const env = setup();
+  const date = '2026-10-20';
+  const visit = await env.bookings.createBookingRequest(request());
+  await env.bookings.createOwnerBlock({ date, startTime: '14:00', endTime: '15:00', label: 'owner' });
+  await env.bookings.setBookingStatus(visit.id, 'cancelled');
+  const plan = await env.bookings.getVisitorDayPlan(date);
+  assert.ok(plan.starts.includes('13:00'));
+  assert.equal(plan.maxMinutes['13:00'], 30);
+  assert.equal(plan.starts.includes('13:30'), false);
+  assert.equal(plan.starts.includes('15:00'), false);
+  await env.bookings.createBookingRequest(request({ endTime: '13:30' }));
+});
+
+test('a changed buffer during reservation creation forces a retry before any booking is committed', async () => {
+  const env = setup();
+  await env.service.setTravelBufferMinutes(0);
+  await env.bookings.createOwnerBlock({ date: '2026-10-20', startTime: '14:00', endTime: '15:00', label: 'owner' });
+  const before = structuredClone(bookingRecords(env));
+  const attempts = env.attempts;
+  env.db.beforeCommit = writes => {
+    if (!writes.some(write => write.ref.path.startsWith('bookings/'))) return;
+    env.db.beforeCommit = null;
+    env.records.set('bookingSettings/travel', { minutes: 10 });
+  };
+  await assert.rejects(env.bookings.createBookingRequest(request()), { code: 'travel' });
+  assert.equal(env.attempts, attempts + 2);
+  assert.deepEqual(bookingRecords(env), before);
 });

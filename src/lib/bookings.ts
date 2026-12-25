@@ -2,10 +2,12 @@ import "server-only";
 import { randomBytes } from "crypto";
 import type { DocumentSnapshot, QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { getDb } from "./firebase-admin";
-import { addDays, crossesMidnight, timeToMinutes, toAbsoluteMinutes, visitorChangeOptions, visitorStartTimes } from "./date";
+import { addDays, crossesMidnight, durationMinutes, TIME_STEP_MINUTES, timeToMinutes, visitorChangeOptions, visitorStartTimes } from "./date";
 import type { Booking, BookingSource, BookingStatus } from "./types";
 import {
-  getDayAvailabilityRange,
+  getManualClosedDates,
+  getTravelBufferMinutes,
+  reservationCalendar,
   isUntimedOwnerEvent,
   isWholeDayOwnerEvent,
   occupiedDates,
@@ -41,6 +43,7 @@ function docToBooking(
     titlePublic: data.titlePublicAllowed ? (data.titlePublic ?? false) : false,
     status: data.status,
     source: data.source ?? "visitor",
+    syncProvider: data.syncProvider,
     blocksWholeDay: isWholeDayOwnerEvent(data),
     timeUnspecified: isUntimedOwnerEvent(data),
     approveToken: data.approveToken,
@@ -52,19 +55,6 @@ function docToBooking(
 }
 
 type TimeRangeLike = { date: string; startTime: string; endTime: string };
-
-/** Absolute [start, end) in minutes since a fixed epoch, rolling into the next day if the range crosses midnight. */
-function toAbsoluteRange(r: TimeRangeLike): [number, number] {
-  const start = toAbsoluteMinutes(r.date, r.startTime);
-  const end = toAbsoluteMinutes(r.date, r.endTime);
-  return [start, end <= start ? end + 24 * 60 : end];
-}
-
-function rangesOverlap(a: TimeRangeLike, b: TimeRangeLike): boolean {
-  const [aStart, aEnd] = toAbsoluteRange(a);
-  const [bStart, bEnd] = toAbsoluteRange(b);
-  return aStart < bEnd && bStart < aEnd;
-}
 
 /** Splits a booking's duration across the calendar date(s) it actually occupies (two if it crosses midnight). */
 export function splitBookingMinutesByDate(b: TimeRangeLike & { timeUnspecified?: boolean }): { date: string; minutes: number }[] {
@@ -128,16 +118,20 @@ export async function getActiveBookingsForDateRange(
   return snap.docs.map(docToBooking).filter((b) => BLOCKING_STATUSES.includes(b.status));
 }
 
-/**
- * Whether [date startTime, endTime) is free of any pending/approved booking.
- * A booking can cross at most one midnight (see `crossesMidnight`), so any
- * conflict must involve a booking starting the day before, the same day, or
- * the day after — that 3-day window is all this needs to check.
- *
- * `excludeId` skips a booking's own current record when checking whether a
- * *new* time for that same booking is free (otherwise it would always
- * conflict with itself).
- */
+/** One date-range read covers the picker, visible entries and date-only blocks.
+ * A shift starting two days earlier can end late yesterday; a new overnight
+ * visit may end just before an early shift starting two days from now. */
+async function loadVisitorCalendar(date: string, excludeId?: string, respectDayClosure = true) {
+  const db = getDb();
+  const [nearby, manual, bufferMinutes] = await Promise.all([
+    getActiveBookingsForDateRange(addDays(date, -2), addDays(date, 2)),
+    respectDayClosure ? getManualClosedDates(db, [date, addDays(date, 1)]) : [],
+    respectDayClosure ? getTravelBufferMinutes(db) : 0,
+  ]);
+  const active = nearby.filter(booking => booking.id !== excludeId);
+  return { calendar: reservationCalendar(active, manual, bufferMinutes, respectDayClosure), active, bufferMinutes };
+}
+
 export async function isRangeAvailable(
   date: string,
   startTime: string,
@@ -145,14 +139,29 @@ export async function isRangeAvailable(
   excludeId?: string,
   respectDayClosure = true
 ): Promise<boolean> {
-  if (respectDayClosure) {
-    const occupied = occupiedDates({ date, startTime, endTime });
-    const days = await getDayAvailabilityRange(getDb(), occupied[0], occupied[occupied.length - 1]);
-    if (days.some((day) => day.closed)) return false;
-  }
-  const nearby = await getActiveBookingsForDateRange(addDays(date, -1), addDays(date, 1));
-  const candidate: TimeRangeLike = { date, startTime, endTime };
-  return !nearby.some((b) => b.id !== excludeId && !b.timeUnspecified && rangesOverlap(b, candidate));
+  const { calendar } = await loadVisitorCalendar(date, excludeId, respectDayClosure);
+  return calendar.conflict({ date, startTime, endTime }) === null;
+}
+
+/** Send only start choices and free durations to the client, never private bookings. */
+export async function getVisitorDayPlan(date: string, editing?: Booking) {
+  const { calendar, active, bufferMinutes } = await loadVisitorCalendar(date, editing?.id);
+  const choices = editing ? visitorChangeOptions(editing) : { starts: visitorStartTimes(date), ongoingEnds: [] };
+  const maxMinutes: Record<string, number> = {};
+  const starts = choices.starts.filter(start => {
+    const free = calendar.freeMinutes(date, start);
+    if (free < TIME_STEP_MINUTES) return false;
+    if (start === editing?.startTime && choices.ongoingEnds.length &&
+        !choices.ongoingEnds.some(end => durationMinutes(start, end) <= free)) return false;
+    maxMinutes[start] = Math.floor(free / TIME_STEP_MINUTES) * TIME_STEP_MINUTES;
+    return true;
+  });
+  return {
+    visible: visibleOnDate(date, active),
+    closed: calendar.closedDates.has(date),
+    inWindow: choices.starts.length > 0,
+    starts, maxMinutes, bufferMinutes, ongoingEnds: choices.ongoingEnds,
+  };
 }
 
 export interface VisibleBooking extends Booking {
@@ -164,10 +173,14 @@ export interface VisibleBooking extends Booking {
 
 /** Bookings a visitor viewing `date` needs to see, including overnight carryover from the day before. */
 export async function getBookingsVisibleOnDate(date: string): Promise<VisibleBooking[]> {
-  const [todays, prevs] = await Promise.all([
-    getActiveBookingsForDate(date),
-    getActiveBookingsForDate(addDays(date, -1)),
-  ]);
+  const bookings = await getActiveBookingsForDateRange(addDays(date, -1), date);
+  return visibleOnDate(date, bookings);
+}
+
+function visibleOnDate(date: string, bookings: Booking[]): VisibleBooking[] {
+  const yesterday = addDays(date, -1);
+  const todays = bookings.filter(booking => booking.date === date);
+  const prevs = bookings.filter(booking => booking.date === yesterday);
 
   const carryovers: VisibleBooking[] = prevs
     .filter((b) => occupiedDates(b).includes(date))
@@ -217,7 +230,7 @@ export async function createBookingRequest(input: {
   };
   await getDb().runTransaction(async (transaction) => {
     if (!visitorStartTimes(input.date).includes(input.startTime)) throw new RangeUnavailableError("expired");
-    const guards = await readVisitorRangeGuard({ transaction, db: getDb(), range: input });
+    const guards = await readVisitorRangeGuard({ transaction, db: getDb(), range: input, applyTravelBuffer: true });
     touchVisitorRangeGuard(transaction, guards, now);
     transaction.set(ref, data);
   });
@@ -465,7 +478,7 @@ export async function updateBookingTimeByToken(
 
     let guards;
     try {
-      guards = await readVisitorRangeGuard({ transaction, db, range: { date: data.date, startTime, endTime }, excludeBookingId: id });
+      guards = await readVisitorRangeGuard({ transaction, db, range: { date: data.date, startTime, endTime }, excludeBookingId: id, applyTravelBuffer: true });
     } catch (error) {
       if (error instanceof RangeUnavailableError) return { ok: false, reason: error.code };
       throw error;

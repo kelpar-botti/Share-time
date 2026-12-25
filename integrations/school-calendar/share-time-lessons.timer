@@ -1,0 +1,11 @@
+[Unit]
+Description=Update confirmed lessons in Share Time, Japan time
+
+[Timer]
+OnCalendar=*-*-* 07,13,19:25:00 Asia/Tokyo
+RandomizedDelaySec=180
+Persistent=true
+Unit=share-time-lessons.service
+
+[Install]
+WantedBy=timers.target
