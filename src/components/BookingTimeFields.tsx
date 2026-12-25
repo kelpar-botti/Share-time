@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatDuration, formatTimeRange, generateTimeOptions } from "@/lib/date";
 
 type Props = {
@@ -14,6 +14,15 @@ type Props = {
 export default function BookingTimeFields({ starts, initialStart = "", initialEnd = "", changing = false, ongoingEnds = [] }: Props) {
   const [start, setStart] = useState(starts.includes(initialStart) ? initialStart : "");
   const [end, setEnd] = useState(initialEnd);
+  const startField = useRef<HTMLSelectElement>(null);
+  const endField = useRef<HTMLSelectElement>(null);
+  // On a slow connection both native selects can be used before hydration.
+  useEffect(() => {
+    if (startField.current && endField.current) {
+      setStart(startField.current.value);
+      setEnd(endField.current.value);
+    }
+  }, []);
   const startId = changing ? "newStartTime" : "startTime";
   const endId = changing ? "newEndTime" : "endTime";
   const ends = (value: string) => value === initialStart && ongoingEnds.length ? ongoingEnds : generateTimeOptions();
@@ -25,7 +34,7 @@ export default function BookingTimeFields({ starts, initialStart = "", initialEn
         <div>
           <label htmlFor={startId} className="field-label">{changing && "新しい"}開始時刻</label>
           <select
-            id={startId} name={startId} className="field-input" aria-describedby="time-preview" required value={start}
+            ref={startField} id={startId} name={startId} className="field-input" aria-describedby="time-preview" required value={start}
             onChange={event => {
               const next = event.target.value;
               setStart(next);
@@ -39,7 +48,7 @@ export default function BookingTimeFields({ starts, initialStart = "", initialEn
         <div>
           <label htmlFor={endId} className="field-label">{changing && "新しい"}終了時刻</label>
           <select
-            id={endId} name={endId} className="field-input" aria-describedby="time-preview" required value={selectedEnd}
+            ref={endField} id={endId} name={endId} className="field-input" aria-describedby="time-preview" required value={selectedEnd}
             onChange={event => setEnd(event.target.value)}
           >
             <option value="" disabled>選択</option>

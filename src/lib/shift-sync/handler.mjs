@@ -75,6 +75,7 @@ export function createShiftRefreshHandler({ getDb, env = () => process.env, fetc
       const code = known.includes(failure?.code) || jobcanCodes.has(failure?.code) ? failure.code : 'SYNC_FAILED';
       status = known.includes(code) ? 409 : 502;
       report = { ok: false, month, dryRun, code };
+      if (jobcanReasons.has(failure?.reason)) report.reason = failure.reason;
     }
     if (!dryRun && report.code !== 'SYNC_BUSY') {
       // Keep only the latest summary, never cookies, sync tokens, addresses or raw provider errors.

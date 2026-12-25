@@ -109,7 +109,9 @@ export function parseDayDetail(html, date) {
 export function parseMonthListing(html, month, currentUrl) {
   const { year, number, length } = monthParts(month);
   const url = safeUrl(currentUrl, ORIGIN, 'MONTH_URL');
-  if (url.pathname !== `${MONTH_PATH}/year/${year}/month/${number}` || url.search) {
+  // The calendar and its detail links can use either 1 or 01 for January.
+  const allowedMonths = [String(number), month.slice(-2)];
+  if (!allowedMonths.some(value => url.pathname === `${MONTH_PATH}/year/${year}/month/${value}`) || url.search) {
     fail('JOBCAN_PARSE', '要求した月の確定シフトページではありません。', 'MONTH_URL');
   }
   const $ = page(html);
@@ -132,7 +134,7 @@ export function parseMonthListing(html, month, currentUrl) {
     const keys = [...detail.searchParams.keys()];
     if (detail.pathname !== DETAIL_PATH || keys.length !== 4 || new Set(keys).size !== 4 ||
         !['year','month','day','_m'].every(key => detail.searchParams.has(key)) ||
-        detail.searchParams.get('year') !== String(year) || detail.searchParams.get('month') !== String(number) ||
+        detail.searchParams.get('year') !== String(year) || !allowedMonths.includes(detail.searchParams.get('month')) ||
         detail.searchParams.get('_m') !== 'def') fail('JOBCAN_PARSE', '確定シフトの日付リンクが不正です。', 'MONTH_DAY_QUERY');
     const dayValue = detail.searchParams.get('day');
     if (!/^\d{2}$/.test(dayValue)) fail('JOBCAN_PARSE', '日付リンクの日を確認できません。', 'MONTH_DAY_NUMBER');

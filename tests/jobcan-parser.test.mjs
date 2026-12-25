@@ -72,6 +72,21 @@ test('nested data03 wrappers may expose the same month heading more than once', 
   const parsed = parseMonthListing(html,'2026-10',url);
   assert.equal(parsed.rows.length,31);
 });
+test('January permits a single leading zero in either month field while binding every link to the target month', () => {
+  const make = month => monthHtml({ nav: '2027年 01月度' }).replaceAll('year=2026&month=10', 'year=2027&month=' + month);
+  for (const path of ['1', '01']) {
+    const target = url.replace('2026/month/10', '2027/month/' + path);
+    for (const query of ['1', '01']) {
+      const { rows } = parseMonthListing(make(query), '2027-01', target);
+      assert.equal(rows.length, 31);
+      assert.equal(rows[0].date, '2027-01-01');
+      assert.equal(rows[30].date, '2027-01-31');
+    }
+    for (const bad of ['001', '02', '12', '1.0']) {
+      assert.throws(() => parseMonthListing(make(bad), '2027-01', target), {reason:'MONTH_DAY_QUERY'});
+    }
+  }
+});
 test('optional navigation accepts matching repeats or unreadable labels but rejects a readable different month', () => {
   const same = `${monthHtml()}<table class="data03"><tr><th>2026年10月度</th></tr></table>`;
   assert.equal(parseMonthListing(same,'2026-10',url).rows.length,31);
