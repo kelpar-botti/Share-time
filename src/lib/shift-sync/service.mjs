@@ -60,6 +60,13 @@ function nextJapanMonth(timestamp) {
   return month === 12 ? `${year + 1}-01` : `${year}-${String(month + 1).padStart(2, '0')}`;
 }
 
+export function refreshMonth(period, clock = () => new Date()) {
+  const at = nowFrom(clock);
+  if (period === 'current') return japanDate(at).slice(0, 7);
+  if (period === 'next') return nextJapanMonth(at);
+  invalid('invalid calendar period');
+}
+
 function validatedNotification(value, now) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('notification must be an object');
   if (typeof value.id !== 'string' || !/^[A-Za-z0-9_-]{1,512}$/.test(value.id)) invalid('Gmail message ID contains invalid characters or exceeds 512 characters');
@@ -148,6 +155,28 @@ export function createSyncService({ db, ownerEmail, fetchMonth, clock = () => ne
   }
 
   return {
+    // A scheduled recheck is independent of Gmail. It uses the same owner/month
+    // lease, including the final transactional assertion, and never moves the mail cursor.
+    async refresh({ month, dryRun = false } = {}) {
+      const at = nowFrom(clock);
+      if (typeof dryRun !== 'boolean' || ![japanDate(at).slice(0, 7), nextJapanMonth(at)].includes(month)) {
+        invalid('calendar refresh needs the current or next Japan month');
+      }
+      const ref = db.collection('shiftSyncLocks').doc(`${ownerKey}_${month}`);
+      const token = dryRun ? null : await acquireLease(ref, month);
+      try {
+        const snapshot = validateMonthSnapshot(await fetchMonth(month, { refresh: true }));
+        if (snapshot.month !== month) invalid('returned month does not match the requested month');
+        const result = await reconcileMonth({
+          db, snapshot, refresh: true, ownerEmail: email, now: nowFrom(clock), dryRun,
+          requiredLease: token ? { token, clock } : null,
+        });
+        return sanitizeResult(result, snapshot.shifts);
+      } finally {
+        if (token) await releaseLease(ref, token);
+      }
+    },
+
     async sync({ notification: input, dryRun = false } = {}) {
       if (typeof dryRun !== 'boolean') invalid('dryRun must be a boolean');
       const at = nowFrom(clock);

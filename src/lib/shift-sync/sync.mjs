@@ -172,9 +172,13 @@ export async function getSyncState({ db, ownerEmail, month }) {
  * The caller must serialize Jobcan fetches per account/month. Network fetching
  * and parsing belong outside this callback because Firestore may retry it.
  */
-export async function reconcileMonth({ db, snapshot, notification, ownerEmail, label = 'バイト', now = new Date().toISOString(), dryRun = false, requiredLease = null }) {
+export async function reconcileMonth({ db, snapshot, notification, ownerEmail, label = 'バイト', now = new Date().toISOString(), dryRun = false, requiredLease = null, addMissingOnly = false, refresh = false }) {
   const checked = validateMonthSnapshot(snapshot);
-  const event = normalizeNotification(notification, checked.month);
+  // A directly verified calendar can precede Gmail. Keep the notification
+  // cursor untouched and use the normal deterministic shift IDs in both paths.
+  if (typeof addMissingOnly !== 'boolean' || typeof refresh !== 'boolean' || (addMissingOnly && refresh)
+    || ((refresh || addMissingOnly) && notification != null)) fail('invalid calendar import mode');
+  const event = addMissingOnly || refresh ? null : normalizeNotification(notification, checked.month);
   const email = normalizeOwnerEmail(ownerEmail);
   const ownerKey = ownerKeyFor(email);
   const at = canonicalTimestamp(now, 'now');
@@ -184,10 +188,11 @@ export async function reconcileMonth({ db, snapshot, notification, ownerEmail, l
   if (requiredLease !== null && (typeof requiredLease !== 'object' || typeof requiredLease.token !== 'string' || !requiredLease.token || (requiredLease.clock !== undefined && typeof requiredLease.clock !== 'function'))) {
     fail('requiredLease must include a token and optional clock function');
   }
-  const futureShifts = checked.shifts.filter(shift => shift.date >= today);
+  const cutoff = refresh ? adjacentDate(today, -7) : today;
+  const futureShifts = checked.shifts.filter(shift => shift.date >= cutoff);
   const baseResult = {
     month: checked.month,
-    notificationId: event.id,
+    notificationId: event?.id ?? null,
     dryRun,
     skipped: false,
     created: 0,
@@ -223,10 +228,10 @@ export async function reconcileMonth({ db, snapshot, notification, ownerEmail, l
     const state = stateDoc.exists ? stateDoc.data() : null;
     assertStateProvenance(state, ownerKey, checked.month);
     const processed = state?.processedNotificationIds ?? [];
-    if (processed.includes(event.id) || state?.lastNotificationId === event.id) {
+    if (event && (processed.includes(event.id) || state?.lastNotificationId === event.id)) {
       return { ...baseResult, skipped: true, reason: 'already_processed' };
     }
-    if (state?.lastReceivedAt && Date.parse(event.receivedAt) <= Date.parse(canonicalTimestamp(state.lastReceivedAt, 'state.lastReceivedAt'))) {
+    if (event && state?.lastReceivedAt && Date.parse(event.receivedAt) <= Date.parse(canonicalTimestamp(state.lastReceivedAt, 'state.lastReceivedAt'))) {
       return { ...baseResult, skipped: true, reason: 'stale_notification' };
     }
 
@@ -307,16 +312,32 @@ export async function reconcileMonth({ db, snapshot, notification, ownerEmail, l
         }
       }
     }
+    let futureActive = 0;
+    let futureRemoved = 0;
     for (const [id, imported] of existing) {
-      if (imported.data.date < today || desiredIds.has(id) || imported.data.status === 'cancelled') continue;
+      if (imported.data.date < cutoff || imported.data.status === 'cancelled') continue;
+      if (imported.data.date >= today) futureActive++;
+      if (desiredIds.has(id)) continue;
+      if (imported.data.date >= today) futureRemoved++;
       if (isWholeDayOwnerEvent(imported.data)) occupiedDates(imported.data).forEach(date => changedClosureDates.add(date));
       operations.push(['update', collection.doc(id), { status: 'cancelled', updatedAt: at }]);
       result.cancelled++;
     }
+    if (refresh && ((!checked.shifts.length && result.cancelled > 0)
+      || (futureRemoved > 0 && futureRemoved === futureActive && !checked.shifts.some(s => s.date >= today))
+      || (futureRemoved >= 3 && futureRemoved * 2 > futureActive))) {
+      const error = new Error('Jobcan calendar needs review before removing shifts');
+      error.code = 'SHIFT_REVIEW_REQUIRED';
+      throw error;
+    }
     if (dryRun) return result;
+    if (addMissingOnly && (result.updated || result.cancelled || result.conflicts.length)) {
+      fail('calendar import requires review before any changes');
+    }
     const guards = await readDayGuards({ transaction, db, dates: [...changedClosureDates].sort() });
     touchVisitorRangeGuard(transaction, guards, at);
     for (const [kind, ref, data] of operations) transaction[kind](ref, data);
+    if (!event) return result;
     const nextProcessed = [...processed, event.id].slice(-1000);
     transaction.set(stateRef, {
       syncProvider: PROVIDER,

@@ -1,5 +1,6 @@
 import "server-only";
 import nodemailer from "nodemailer";
+import { formatTimeRange } from "./date";
 import type { Booking } from "./types";
 
 function escapeHtml(str: string): string {
@@ -38,7 +39,7 @@ export async function sendBookingRequestEmail(booking: Booking): Promise<void> {
   const baseUrl = getAppUrl();
   const approveUrl = `${baseUrl}/r/${booking.id}?token=${booking.approveToken}&action=approve`;
   const rejectUrl = `${baseUrl}/r/${booking.id}?token=${booking.rejectToken}&action=reject`;
-  const range = `${booking.startTime}〜${booking.endTime}`;
+  const range = formatTimeRange(booking.startTime, booking.endTime);
   const emailDisplay = booking.email || "(メールアドレスの記載なし)";
   const titleLine = booking.title
     ? `${booking.title}${booking.titlePublicAllowed ? "（予定名の公開を許可）" : "（予定名は非公開希望）"}`
@@ -96,7 +97,7 @@ export async function sendBookingChangeRequestEmail(booking: Booking, previousRa
   const baseUrl = getAppUrl();
   const approveUrl = `${baseUrl}/r/${booking.id}?token=${booking.approveToken}&action=approve`;
   const rejectUrl = `${baseUrl}/r/${booking.id}?token=${booking.rejectToken}&action=reject`;
-  const range = `${booking.startTime}〜${booking.endTime}`;
+  const range = formatTimeRange(booking.startTime, booking.endTime);
   const emailDisplay = booking.email || "(メールアドレスの記載なし)";
 
   const transporter = getTransporter();
@@ -146,7 +147,7 @@ export async function sendBookingDecisionEmail(
   const baseUrl = getAppUrl();
   const transporter = getTransporter();
   const isApproved = decision === "approved";
-  const range = `${booking.startTime}〜${booking.endTime}`;
+  const range = formatTimeRange(booking.startTime, booking.endTime);
   const replySection = replyMessage ? `\n\n${replyMessage}` : "";
   const titleManageSection =
     booking.title && booking.titleToken

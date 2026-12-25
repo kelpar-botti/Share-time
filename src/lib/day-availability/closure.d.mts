@@ -2,7 +2,10 @@ import type { Firestore, Transaction, DocumentReference, DocumentData } from 'fi
 export type DayAvailability = { date: string; closed: boolean };
 export type TimeRange = { date: string; startTime: string; endTime: string };
 export class DayClosureError extends Error { code: string; constructor(code: string, message: string); }
-export class RangeUnavailableError extends DayClosureError { constructor(reason?: 'closed' | 'taken'); }
+export class RangeUnavailableError extends DayClosureError {
+  code: 'closed' | 'taken' | 'expired';
+  constructor(reason?: 'closed' | 'taken' | 'expired');
+}
 export function occupiedDates(range: TimeRange): string[];
 export function getDayAvailability(db: Firestore, date: string): Promise<DayAvailability>;
 export function getDayAvailabilityRange(db: Firestore, startDate: string, endDate: string): Promise<DayAvailability[]>;

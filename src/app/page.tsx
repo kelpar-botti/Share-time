@@ -13,7 +13,8 @@ export default async function HomePage({ searchParams }: Props) {
   const { month: monthParam } = await searchParams;
   const today = todayInJapan();
   const maxMonth = addDays(today, MAX_DAYS_AHEAD).slice(0, 7);
-  const month = isValidMonthString(monthParam) ? monthParam : currentMonthInJapan();
+  const month = isValidMonthString(monthParam) && monthParam >= currentMonthInJapan() && monthParam <= maxMonth
+    ? monthParam : currentMonthInJapan();
 
   const canGoPrevMonth = month > currentMonthInJapan();
   const canGoNextMonth = month < maxMonth;
@@ -62,8 +63,8 @@ export default async function HomePage({ searchParams }: Props) {
         )}
       </div>
 
-      <MonthDensityCalendar month={month} />
-      <p className="mt-5 text-center text-xs leading-relaxed text-slate-600">色が濃い日ほど予定が多く入っています。<br />空き時間は日付を選んで確認できます。</p>
+      <MonthDensityCalendar month={month} limitToBookingWindow />
+      <p className="mt-5 text-center text-xs leading-relaxed text-slate-600">日本時間で本日から{MAX_DAYS_AHEAD}日先まで予約できます。<br />色が濃い日ほど予定が多く入っています。</p>
       </section>
 
       <AdminLoginLink />

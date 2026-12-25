@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { createSyncService } from './service.mjs';
+import { createSyncService, refreshMonth } from './service.mjs';
 import { fetchConfirmedMonth, JOBCAN_DIAGNOSTIC_REASONS } from './jobcan.mjs';
 
 const MAX_BODY_BYTES = 4096;
@@ -35,6 +35,55 @@ async function readBody(request) {
   } finally { reader.releaseLock(); }
 }
 
+function configured(settings) {
+  return ['ADMIN_EMAIL', 'JOBCAN_CLIENT_ID', 'JOBCAN_EMAIL', 'JOBCAN_PASSWORD', 'JOBCAN_STAFF_CODE']
+    .every(key => typeof settings[key] === 'string' && settings[key].trim());
+}
+
+function calendarService(db, settings, fetchMonth, clock) {
+  return createSyncService({
+    db, ownerEmail: settings.ADMIN_EMAIL, clock,
+    fetchMonth: month => fetchMonth(month, {
+      clientId: settings.JOBCAN_CLIENT_ID, email: settings.JOBCAN_EMAIL,
+      password: settings.JOBCAN_PASSWORD, expectedStaffCode: settings.JOBCAN_STAFF_CODE,
+    }),
+  });
+}
+
+/** Daily, server-to-server recheck. The URL cannot specify a particular user or an arbitrary month. */
+export function createShiftRefreshHandler({ getDb, env = () => process.env, fetchMonth = fetchConfirmedMonth, clock = () => new Date() }) {
+  return async (request, period) => {
+    if (request.method !== 'GET') return reply({ ok: false }, 405);
+    const settings = env();
+    if (!authorized(request, settings.CRON_SECRET) || request.headers.has('origin')) return reply({ ok: false }, 401);
+    const query = new URL(request.url).searchParams;
+    if (!['current', 'next'].includes(period) || (query.size && (query.size !== 1 || query.get('preview') !== '1'))) {
+      return reply({ ok: false }, 400);
+    }
+    if (settings.SHIFT_SYNC_ENABLED !== 'true' || !configured(settings)) return reply({ ok: false, code: 'NOT_CONFIGURED' }, 503);
+    const month = refreshMonth(period, clock);
+    const dryRun = query.has('preview');
+    const db = getDb();
+    let report;
+    let status = 200;
+    try {
+      const result = await calendarService(db, settings, fetchMonth, clock).refresh({ month, dryRun });
+      const { created, updated, cancelled, unchanged, conflicts, skippedPast } = result;
+      report = { ok: true, month, dryRun, created, updated, cancelled, unchanged, conflicts, skippedPast };
+    } catch (failure) {
+      const known = ['SYNC_BUSY', 'SYNC_LEASE_LOST', 'SHIFT_REVIEW_REQUIRED'];
+      const code = known.includes(failure?.code) || jobcanCodes.has(failure?.code) ? failure.code : 'SYNC_FAILED';
+      status = known.includes(code) ? 409 : 502;
+      report = { ok: false, month, dryRun, code };
+    }
+    if (!dryRun && report.code !== 'SYNC_BUSY') {
+      // Keep only the latest summary, never cookies, sync tokens, addresses or raw provider errors.
+      await db.collection('shiftRefresh').doc(month).set({ ...report, checkedAt: new Date(clock()).toISOString() });
+    }
+    return reply(report, status);
+  };
+}
+
 /** A server-owned adapter: callers cannot choose an account, database or Jobcan URL. */
 export function createShiftSyncHandler({ getDb, env = () => process.env, fetchMonth = fetchConfirmedMonth, clock } = {}) {
   if (typeof getDb !== 'function') throw new TypeError('getDb is required');
@@ -44,8 +93,7 @@ export function createShiftSyncHandler({ getDb, env = () => process.env, fetchMo
     // Disabled until secure settings have been configured and the preview verified.
     if (!authorized(request, settings.SHIFT_SYNC_TOKEN)) return error('UNAUTHORIZED', '連携用の認証が必要です。', 401);
     if (request.headers.has('origin')) return error('SERVICE_ONLY', 'クラウド連携専用の受け口です。', 403);
-    const required = ['ADMIN_EMAIL', 'JOBCAN_CLIENT_ID', 'JOBCAN_EMAIL', 'JOBCAN_PASSWORD', 'JOBCAN_STAFF_CODE'];
-    if (required.some(key => typeof settings[key] !== 'string' || !settings[key].trim())) {
+    if (!configured(settings)) {
       return error('CONFIG_REQUIRED', 'ジョブカンのモバイル連携設定が必要です。', 503);
     }
     let body;
@@ -60,14 +108,7 @@ export function createShiftSyncHandler({ getDb, env = () => process.env, fetchMo
       return error('INVALID_NOTIFICATION', '確定メールの通知形式が不正です。', 400);
     }
     try {
-      const service = createSyncService({
-        db: getDb(), ownerEmail: settings.ADMIN_EMAIL,
-        fetchMonth: month => fetchMonth(month, {
-          clientId: settings.JOBCAN_CLIENT_ID, email: settings.JOBCAN_EMAIL,
-          password: settings.JOBCAN_PASSWORD, expectedStaffCode: settings.JOBCAN_STAFF_CODE,
-        }),
-        ...(clock ? { clock } : {}),
-      });
+      const service = calendarService(getDb(), settings, fetchMonth, clock);
       return reply(await service.sync({ notification: body.notification, dryRun: body.dryRun ?? false }));
     } catch (failure) {
       const code = failure?.code;

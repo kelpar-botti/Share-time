@@ -1,6 +1,6 @@
 import Link from "next/link";
-import { getActiveBookingsForDateRange, splitBookingMinutesByDate } from "@/lib/bookings";
-import { addDays, buildMonthGrid, formatJapaneseDate, formatJapaneseMonth, getMonthDateRange, getWeekday, todayInJapan, WEEKDAYS_JA } from "@/lib/date";
+import { calendarOccupancy, getActiveBookingsForDateRange } from "@/lib/bookings";
+import { addDays, buildMonthGrid, formatJapaneseDate, formatJapaneseMonth, getMonthDateRange, getWeekday, MAX_DAYS_AHEAD, todayInJapan, visitorStartTimes, WEEKDAYS_JA } from "@/lib/date";
 import { isJapaneseHoliday } from "@/lib/holidays";
 import { getDb } from "@/lib/firebase-admin";
 import { getDayAvailabilityRange } from "@/lib/day-availability/closure.mjs";
@@ -38,6 +38,8 @@ type Props = {
   openInNewTab?: boolean;
   /** Show the color-scale legend below the grid. */
   showLegend?: boolean;
+  /** Administrators still need to inspect historical schedules. */
+  limitToBookingWindow?: boolean;
 };
 
 /**
@@ -54,8 +56,11 @@ export default async function MonthDensityCalendar({
   dayHref = (date) => `/day?date=${date}`,
   openInNewTab = false,
   showLegend = true,
+  limitToBookingWindow = false,
 }: Props) {
   const today = todayInJapan();
+  const earliest = visitorStartTimes(today).length ? today : addDays(today, 1);
+  const latest = addDays(today, MAX_DAYS_AHEAD);
   const weeks = buildMonthGrid(month);
   const [firstDay, lastDay] = getMonthDateRange(month);
   // Extend the fetch one day earlier than the grid so an overnight booking
@@ -66,12 +71,7 @@ export default async function MonthDensityCalendar({
   ]);
   const closedDates = new Set(availability.filter((day) => day.closed).map((day) => day.date));
 
-  const minutesByDate = new Map<string, number>();
-  for (const b of bookings) {
-    for (const { date, minutes } of splitBookingMinutesByDate(b)) {
-      minutesByDate.set(date, (minutesByDate.get(date) ?? 0) + minutes);
-    }
-  }
+  const { minutesByDate } = calendarOccupancy(bookings);
   const minutesPerDay = 24 * 60;
 
   return (
@@ -98,6 +98,15 @@ export default async function MonthDensityCalendar({
               {week.map((date, dayIndex) => {
                 if (!date) return <td key={dayIndex} />;
                 const dayNumber = Number(date.slice(-2));
+                if (limitToBookingWindow && (date < earliest || date > latest)) {
+                  return (
+                    <td key={dayIndex} className="p-0">
+                      <span className="flex min-h-11 items-center justify-center text-slate-400">
+                        {dayNumber}<span className="sr-only">日、受付期間外</span>
+                      </span>
+                    </td>
+                  );
+                }
                 const ratio = (minutesByDate.get(date) ?? 0) / minutesPerDay;
                 const closed = closedDates.has(date);
                 const isToday = date === today;

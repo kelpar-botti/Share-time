@@ -6,7 +6,13 @@ export class DayClosureError extends Error {
   constructor(code, message) { super(message); this.name = 'DayClosureError'; this.code = code; }
 }
 export class RangeUnavailableError extends DayClosureError {
-  constructor(reason = 'closed') { super(reason, reason === 'closed' ? 'この日は新しい予約の受付を停止しています。' : 'この時間はすでに予定が入っています。'); }
+  constructor(reason = 'closed') {
+    super(reason, {
+      closed: 'この日は新しい予約の受付を停止しています。',
+      taken: 'この時間はすでに予定が入っています。',
+      expired: '受付期間内の開始時刻を選択してください。',
+    }[reason]);
+  }
 }
 
 function validDate(value) {

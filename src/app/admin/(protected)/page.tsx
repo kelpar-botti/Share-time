@@ -1,8 +1,13 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { auth } from "@/auth";
+import FreeTimeCard from "@/components/FreeTimeCard";
 import MonthDensityCalendar from "@/components/MonthDensityCalendar";
-import { listBookings } from "@/lib/bookings";
+import { calendarOccupancy, listBookings } from "@/lib/bookings";
+import { getDb } from "@/lib/firebase-admin";
+import { getDayAvailabilityRange } from "@/lib/day-availability/closure.mjs";
 import { approveBooking, hideBookingTitle, rejectBooking, showBookingTitle } from "@/lib/actions";
-import { formatJapaneseDate } from "@/lib/date";
+import { addDays, addMonths, formatJapaneseDate, formatTimeRange, todayInJapan } from "@/lib/date";
 import type { Booking, BookingStatus } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -56,7 +61,7 @@ function BookingSummary({ booking }: { booking: Booking }) {
   return (
     <div className="min-w-0">
       <div className="font-medium">
-        {formatJapaneseDate(booking.date)} {booking.startTime}〜{booking.endTime}
+        {formatJapaneseDate(booking.date)} {formatTimeRange(booking.startTime, booking.endTime)}
       </div>
       {booking.title && (
         <div className="text-sm text-gray-700 mt-0.5 break-words">予定名: {booking.title}</div>
@@ -141,13 +146,71 @@ function PendingCard({ booking }: { booking: Booking }) {
 }
 
 export default async function AdminPage() {
-  const bookings = await listBookings({ source: "visitor" });
+  const session = await auth();
+  if (!session?.user?.email || session.user.email !== process.env.ADMIN_EMAIL) redirect("/admin/login");
+  const today = todayInJapan();
+  const horizonDate = addDays(today, 6);
+  const month = today.slice(0, 7);
+  const db = getDb();
+  const [all, availability, checks] = await Promise.all([
+    listBookings(),
+    getDayAvailabilityRange(db, today, horizonDate),
+    db.getAll(...[month, addMonths(month, 1)].map(key => db.collection("shiftRefresh").doc(key))),
+  ]);
+  const bookings = all.filter(b => b.source === "visitor");
+  const yesterday = addDays(today, -1);
+  const active = all.filter(b => b.date >= yesterday && (b.status === "pending" || b.status === "approved"));
+  const conflicts = calendarOccupancy(active).conflicts.filter(c => c.date >= today);
+  const planLabel = (b: Booking) => b.source === "owner" ? b.title || "自分の予定" : b.status === "pending" ? "承認待ちの予約" : "予約";
+  // Never serialize the Booking object (which includes identity and approval tokens) into this client component.
+  const blocks = active.filter(b => b.date <= horizonDate).map(b => ({
+    date: b.date, startTime: b.startTime, endTime: b.endTime, timeUnspecified: !!b.timeUnspecified,
+    label: planLabel(b),
+  }));
+  for (const day of availability) {
+    if (day.closed && !blocks.some(b => b.date === day.date && b.timeUnspecified)) {
+      blocks.push({ date: day.date, startTime: "00:00", endTime: "00:00", timeUnspecified: true, label: "終日受付停止" });
+    }
+  }
   const pending = bookings.filter((b) => b.status === "pending");
   const history = bookings.filter((b) => b.status !== "pending");
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-8">
       <header><p className="eyebrow">DASHBOARD</p><h1 className="mt-2 text-2xl font-bold">予約の管理</h1><p className="mt-2 text-sm text-slate-600">申請内容と前後の予定を確認して、承認・却下できます。</p></header>
+      {conflicts.length > 0 && (
+        <section className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+          <h2 className="font-bold">予定が重なっています（{conflicts.length}件）</h2>
+          <ul className="mt-2 space-y-3">
+            {conflicts.map(({ date, first, second }) => (
+              <li key={date + first.id + second.id} className="break-words">
+                <p className="font-semibold">{formatJapaneseDate(date)}</p>
+                {[first, second].map(b => <p key={b.id}>{b.date < date && "前日 "} {formatTimeRange(b.startTime, b.endTime)}　{planLabel(b)}</p>)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <FreeTimeCard blocks={blocks} nowMs={Date.now()} horizonDate={horizonDate} />
+      <details className="surface px-4 py-2 text-sm text-slate-700" open={checks.some(c => c.data()?.ok === false || c.data()?.conflicts > 0)}>
+        <summary className="min-h-11 py-3 font-semibold">確定シフトの自動照合</summary>
+        <p className="mb-2 text-xs leading-relaxed">毎朝、ジョブカンの確定欄を照合します。勤務は開始から9時間です。</p>
+        {checks.map(doc => {
+          const check = doc.data();
+          const at = check?.checkedAt && new Date(check.checkedAt).toLocaleString("ja-JP", {
+            timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+          });
+          return <div key={doc.id} className="border-t border-slate-200 py-2">
+            <strong>{Number(doc.id.slice(5))}月分</strong>　{at || "初回の照合待ち"}
+            {check && (check.ok ? <>
+              <p>追加 {check.created}件・修正 {check.updated}件・取消 {check.cancelled}件</p>
+              {check.conflicts > 0 && <p className="font-semibold text-amber-800">他の予定と重なる箇所が{check.conflicts}件あります。予定を確認してください。</p>}
+            </> : <p className="font-semibold text-amber-800">{check.code === "SHIFT_REVIEW_REQUIRED"
+              ? "勤務が大きく減ったため、反映を保留しました。確定シフトをご確認ください。"
+              : "自動照合が完了しませんでした。ジョブカンの確定欄をご確認ください。"}</p>)}
+          </div>;
+        })}
+      </details>
       <Link
         href="/admin/schedule"
         className="button-primary w-full"

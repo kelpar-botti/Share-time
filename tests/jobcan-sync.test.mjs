@@ -93,6 +93,36 @@ function sync(env, overrides = {}) {
   return reconcileMonth({ db: env.db, snapshot: snapshot(), notification: notification(), ownerEmail: OWNER, now: NOW, ...overrides });
 }
 
+test('direct calendar additions leave the mail cursor intact and later mail does not duplicate shifts', async () => {
+  const env = setup();
+  const direct = { addMissingOnly: true, notification: undefined };
+  assert.equal((await sync(env, { ...direct, dryRun: true })).created, 1);
+  assert.equal(env.committedWrites, 0);
+  assert.equal((await sync(env, direct)).created, 1);
+  assert.equal(env.bookings()[0].titlePublic, false);
+  assert.equal(await getSyncState({ db: env.db, month: '2026-10', ownerEmail: OWNER }), null);
+  assert.equal((await sync(env, direct)).unchanged, 1);
+  assert.equal((await sync(env)).unchanged, 1);
+  assert.equal(env.bookings().length, 1);
+  assert.equal((await sync(env)).reason, 'already_processed');
+});
+
+test('direct additions refuse changes, cancellations and conflicting reservations atomically', async () => {
+  const env = setup();
+  const direct = { addMissingOnly: true, notification: undefined };
+  await sync(env);
+  const before = env.committedWrites;
+  await assert.rejects(sync(env, { ...direct, snapshot: snapshot([]) }), /requires review/);
+  const changed = snapshot([{ date: '2026-10-20', startTime: '15:00', endTime: '21:00' }]);
+  await assert.rejects(sync(env, { ...direct, snapshot: changed }), /requires review/);
+  const extra = { date: '2026-10-21', startTime: '09:30', endTime: '18:30' };
+  env.records.set('bookings/other', { ...extra, status: 'pending', source: 'visitor' });
+  const batch = snapshot([...snapshot().shifts, extra, { ...extra, date: '2026-10-22' }]);
+  await assert.rejects(sync(env, { ...direct, snapshot: batch }), /requires review/);
+  assert.equal(env.committedWrites, before);
+  assert.equal(env.bookings().length, 2);
+});
+
 test('complete valid month is normalized without mutating its input, including leap years', () => {
   const input = snapshot([], '2028-02');
   input.coveredDates.reverse();

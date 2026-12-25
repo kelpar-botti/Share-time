@@ -1,9 +1,11 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { AdminLoginLink } from "@/components/AdminLoginLink";
+import BookingTimeFields from "@/components/BookingTimeFields";
+import SubmitButton from "@/components/SubmitButton";
 import { submitBookingRequest } from "@/lib/actions";
 import { getBookingsVisibleOnDate } from "@/lib/bookings";
-import { formatJapaneseDate, generateTimeOptions, isValidDateString } from "@/lib/date";
+import { formatJapaneseDate, formatTimeRange, isValidDateString, MAX_DAYS_AHEAD, visitorStartTimes } from "@/lib/date";
 import { getDb } from "@/lib/firebase-admin";
 import { getDayAvailability } from "@/lib/day-availability/closure.mjs";
 
@@ -20,6 +22,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   taken: "その時間帯は他の予約と重なっています。別の時間をお選びください。",
   closed: "選択した日程には終日受付停止の日が含まれます。別の日をお選びください。",
   titleRequired: "予定名を公開する場合は、予定名を入力してください。",
+  expired: "開始時刻が過ぎました。もう一度、時刻をお選びください。",
 };
 
 export default async function BookPage({ searchParams }: Props) {
@@ -29,7 +32,20 @@ export default async function BookPage({ searchParams }: Props) {
     redirect("/");
   }
 
-  const times = generateTimeOptions();
+  const starts = visitorStartTimes(date);
+  if (!starts.length) {
+    return (
+      <main className="mx-auto w-full max-w-md flex-1 px-4 py-8">
+        <h1 className="text-xl font-bold">この日の受付時間外です</h1>
+        <p className="mt-3">{formatJapaneseDate(date)}</p>
+        <p className="mt-3 text-sm text-slate-600">
+          日本時間で、現在から{MAX_DAYS_AHEAD}日先までの開始時刻をお選びください。
+        </p>
+        <Link href="/" className="button-primary mt-5 w-full">別の日を選ぶ</Link>
+        <AdminLoginLink />
+      </main>
+    );
+  }
   const [visible, availability] = await Promise.all([
     getBookingsVisibleOnDate(date),
     getDayAvailability(getDb(), date),
@@ -60,9 +76,8 @@ export default async function BookPage({ searchParams }: Props) {
       </Link>
       <h1 className="text-xl font-bold mt-3 mb-1">予約を申請する</h1>
       <p className="text-gray-600 mb-1">{formatJapaneseDate(date)}</p>
-      <p className="text-xs text-gray-400 mb-4">
-        24時間いつでも申請できます。日をまたぐ場合は、終了時刻に開始時刻より早い時間（翌日分）を選んでください（例:
-        22:00〜02:00）。
+      <p className="text-sm text-slate-600 mb-4">
+        日本時間で30分ごとに選べます。翌日までの予約にも対応しています。
       </p>
 
       <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-3 py-2 mb-6">
@@ -75,8 +90,7 @@ export default async function BookPage({ searchParams }: Props) {
           <ul className="list-disc list-inside">
             {timedBookings.map((b) => (
               <li key={b.id}>
-                {b.carriesFromPreviousDay ? "00:00" : b.startTime}〜{b.endTime}
-                {b.spillsIntoNextDay && !b.carriesFromPreviousDay && "（翌日まで）"}
+                {formatTimeRange(b.carriesFromPreviousDay ? "00:00" : b.startTime, b.endTime)}
                 {b.carriesFromPreviousDay && "（前日から）"}
                 {b.titlePublic && b.title && `　${b.title}`}
               </li>
@@ -86,7 +100,7 @@ export default async function BookPage({ searchParams }: Props) {
       )}
 
       {errorMessage && (
-        <p className="mb-4 rounded bg-red-50 border border-red-200 text-red-700 px-3 py-2 text-sm">
+        <p role="alert" className="mb-4 rounded bg-red-50 border border-red-200 text-red-700 px-3 py-2 text-sm">
           {errorMessage}
         </p>
       )}
@@ -103,50 +117,12 @@ export default async function BookPage({ searchParams }: Props) {
           aria-hidden="true"
         />
 
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label htmlFor="startTime" className="block text-sm font-medium mb-1">
-              開始時刻
-            </label>
-            <select
-              id="startTime"
-              name="startTime"
-              required
-              defaultValue={start ?? ""}
-              className="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
-            >
-              <option value="" disabled>
-                選択してください
-              </option>
-              {times.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label htmlFor="endTime" className="block text-sm font-medium mb-1">
-              終了時刻
-            </label>
-            <select
-              id="endTime"
-              name="endTime"
-              required
-              defaultValue={end ?? ""}
-              className="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
-            >
-              <option value="" disabled>
-                選択してください
-              </option>
-              {times.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
+        <BookingTimeFields
+          key={`${date}-${starts[0]}-${start}-${end}`}
+          starts={starts}
+          initialStart={start}
+          initialEnd={end}
+        />
 
         <div className="border border-gray-200 rounded p-3">
           <label htmlFor="title" className="block text-sm font-medium mb-1">
@@ -163,7 +139,7 @@ export default async function BookPage({ searchParams }: Props) {
             <input type="checkbox" name="allowPublicTitle" className="mt-1 rounded" />
             <span>
               この予定名を他の利用者にも公開する（この時間帯を見た人に、時間だけでなく予定名も表示されます）。
-              後から管理者が非表示に変更することはできますが、ここでチェックを入れなかった場合は今後も非公開のままになり、管理者であっても公開に変更することはできません。
+              公開の許可は後からご本人専用のページで変更できます。許可していない予定名を管理者が公開することはできません。
             </span>
           </label>
         </div>
@@ -192,7 +168,7 @@ export default async function BookPage({ searchParams }: Props) {
             className="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
           />
           <p className="text-xs text-gray-400 mt-1">
-            記載いただくと、確定・見送りの結果をメールでお知らせします。
+            入力された方には結果をメールでもお知らせします。未入力の場合は、申請後に表示されるリンクからご確認ください。
           </p>
         </div>
         <div>
@@ -210,12 +186,7 @@ export default async function BookPage({ searchParams }: Props) {
             className="w-full border border-gray-300 rounded px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-400"
           />
         </div>
-        <button
-          type="submit"
-          className="w-full bg-blue-600 text-white rounded px-4 py-2.5 font-medium hover:bg-blue-700 transition"
-        >
-          この内容で申請する
-        </button>
+        <SubmitButton pendingLabel="申請中…">この内容で申請する</SubmitButton>
       </form>
 
       <AdminLoginLink />

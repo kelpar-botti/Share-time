@@ -22,7 +22,7 @@ export function isValidDateString(value: string | undefined | null): value is st
 }
 
 export function isValidTimeString(value: string | undefined | null): value is string {
-  return !!value && /^\d{2}:\d{2}$/.test(value);
+  return !!value && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 }
 
 export function addDays(dateStr: string, days: number): string {
@@ -169,6 +169,42 @@ export function generateTimeOptions(): string[] {
 /** True when an end time at/before the start time means "ends the next day". */
 export function crossesMidnight(startTime: string, endTime: string): boolean {
   return timeToMinutes(endTime) <= timeToMinutes(startTime);
+}
+
+export function formatTimeRange(start: string, end: string): string {
+  return `${start}〜${crossesMidnight(start, end) ? "翌日 " : ""}${end}`;
+}
+
+export function formatDuration(start: string, end: string): string {
+  const total = (timeToMinutes(end) - timeToMinutes(start) + 1440) % 1440;
+  const hours = Math.floor(total / 60);
+  const minutes = total % 60;
+  return `${hours ? `${hours}時間` : ""}${minutes || !hours ? `${minutes}分` : ""}`;
+}
+
+/** Visitor requests use the start date in Japan, independently of the browser's zone. */
+export function visitorStartTimes(date: string, now = Date.now()): string[] {
+  const local = new Date(now + JST_OFFSET_MS).toISOString();
+  const today = local.slice(0, 10);
+  if (!isValidDateString(date) || date < today || date > addDays(today, MAX_DAYS_AHEAD)) return [];
+  const times = generateTimeOptions();
+  return date === today ? times.filter(time => time >= local.slice(11, 16)) : times;
+}
+
+/** An in-progress visit may retain its original start, even after midnight. */
+export function visitorChangeOptions(
+  booking: { date: string; startTime: string; endTime: string },
+  now = Date.now()
+) {
+  const { date, startTime, endTime } = booking;
+  const currentMinute = Math.floor((now + JST_OFFSET_MS) / 60000);
+  const endMinute = (end: string) =>
+    toAbsoluteMinutes(date, end) + (crossesMidnight(startTime, end) ? 1440 : 0);
+  if (endMinute(endTime) <= currentMinute) return { starts: [], ongoingEnds: [] };
+  const starts = visitorStartTimes(date, now);
+  if (toAbsoluteMinutes(date, startTime) >= currentMinute) return { starts, ongoingEnds: [] };
+  const ongoingEnds = generateTimeOptions().filter(end => end !== startTime && endMinute(end) > currentMinute);
+  return { starts: [startTime, ...starts], ongoingEnds };
 }
 
 function dayIndex(dateStr: string): number {

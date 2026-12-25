@@ -1,0 +1,59 @@
+"use client";
+
+import { useState } from "react";
+import { formatDuration, formatTimeRange, generateTimeOptions } from "@/lib/date";
+
+type Props = {
+  starts: string[];
+  initialStart?: string;
+  initialEnd?: string;
+  changing?: boolean;
+  ongoingEnds?: string[];
+};
+
+export default function BookingTimeFields({ starts, initialStart = "", initialEnd = "", changing = false, ongoingEnds = [] }: Props) {
+  const [start, setStart] = useState(starts.includes(initialStart) ? initialStart : "");
+  const [end, setEnd] = useState(initialEnd);
+  const startId = changing ? "newStartTime" : "startTime";
+  const endId = changing ? "newEndTime" : "endTime";
+  const ends = (value: string) => value === initialStart && ongoingEnds.length ? ongoingEnds : generateTimeOptions();
+  const choices = ends(start);
+  const selectedEnd = choices.includes(end) && end !== start ? end : "";
+  return (
+    <div>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label htmlFor={startId} className="field-label">{changing && "新しい"}開始時刻</label>
+          <select
+            id={startId} name={startId} className="field-input" aria-describedby="time-preview" required value={start}
+            onChange={event => {
+              const next = event.target.value;
+              setStart(next);
+              if (next === end || !ends(next).includes(end)) setEnd("");
+            }}
+          >
+            <option value="" disabled>選択</option>
+            {starts.map(time => <option key={time} value={time}>{time}</option>)}
+          </select>
+        </div>
+        <div>
+          <label htmlFor={endId} className="field-label">{changing && "新しい"}終了時刻</label>
+          <select
+            id={endId} name={endId} className="field-input" aria-describedby="time-preview" required value={selectedEnd}
+            onChange={event => setEnd(event.target.value)}
+          >
+            <option value="" disabled>選択</option>
+            {choices.map(time => (
+              <option key={time} value={time} disabled={time === start}>{time < start ? "翌日 " : ""}{time}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+      <p id="time-preview" aria-live="polite" className="mt-3 rounded-xl bg-blue-50 px-3 py-3 text-sm text-blue-900">
+        {start && selectedEnd
+          ? <strong>{formatTimeRange(start, selectedEnd)}（{formatDuration(start, selectedEnd)}）</strong>
+          : "日をまたぐ場合は、終了時刻に「翌日」と表示された時間をお選びください。"}
+      </p>
+    </div>
+  );
+}

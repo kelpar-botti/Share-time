@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { getBooking, respondToBookingByToken } from "@/lib/bookings";
 import { sendBookingDecisionEmail } from "@/lib/mailer";
-import { formatJapaneseDate } from "@/lib/date";
+import { formatJapaneseDate, formatTimeRange } from "@/lib/date";
 import type { BookingStatus } from "@/lib/types";
 
 type Props = {
@@ -82,7 +82,7 @@ export default async function RespondPage({ params, searchParams }: Props) {
       title={result.status === "approved" ? "予約を承認しました" : "予約を却下しました"}
       body={
         booking
-          ? `${formatJapaneseDate(booking.date)} ${booking.startTime}〜${booking.endTime} - ${booking.name}様`
+          ? `${formatJapaneseDate(booking.date)} ${formatTimeRange(booking.startTime, booking.endTime)} - ${booking.name}様`
           : undefined
       }
     />

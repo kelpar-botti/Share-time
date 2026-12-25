@@ -13,6 +13,9 @@ import * as closure from "../src/lib/day-availability/closure.mjs";
 // Run the actual data functions, server actions and public pages against an
 // isolated in-memory Firestore substitute. Never connect to the real database.
 function setup() {
+  class TestDate extends Date {
+    static now() { return Date.parse("2026-10-01T09:05:00+09:00"); }
+  }
   const records = new Map();
   const cache = new Map();
   const revalidated = [];
@@ -37,6 +40,7 @@ function setup() {
     })).map(id => snapshot(collection, id)) }),
   });
   const db = {
+    getAll: (...refs) => Promise.all(refs.map(ref => ref.get())),
     collection: name => query(name),
     runTransaction: async callback => {
       const changes = [];
@@ -48,7 +52,7 @@ function setup() {
   const stubs = {
     "server-only": {},
     "@/auth": { auth: async () => signedIn ? { user: { email: "admin@example.test" } } : null },
-    "next/navigation": { redirect: url => { throw new Error(`REDIRECT:${url}`); } },
+    "next/navigation": { redirect: url => { throw new Error(`REDIRECT:${url}`); }, useRouter: () => ({ refresh() {} }) },
     "next/cache": { revalidatePath: value => revalidated.push(value) },
     "next/link": ({ children, ...props }) => React.createElement("a", props, children),
   };
@@ -75,7 +79,7 @@ function setup() {
       return nodeRequire(id);
     };
     vm.runInNewContext(`(function(require, module, exports) { ${output}\n})`, {
-      Date, FormData, console, process: { env: { ADMIN_EMAIL: "admin@example.test" } },
+      Date: TestDate, FormData, console, process: { env: { ADMIN_EMAIL: "admin@example.test" } },
     }, { filename })(imports, loadedModule, loadedModule.exports);
     return loadedModule.exports;
   }
@@ -84,13 +88,53 @@ function setup() {
     bookings: load(path.join(root, "src/lib/bookings.ts")),
     actions: load(path.join(root, "src/lib/actions.ts")),
     date: load(path.join(root, "src/lib/date.ts")),
+    renderDashboard: async () => renderToStaticMarkup(await load(path.join(root, "src/app/admin/(protected)/page.tsx")).default()),
     renderDay: async date => renderToStaticMarkup(await load(path.join(root, "src/app/day/page.tsx")).default({ searchParams: Promise.resolve({ date }) })),
-    renderBook: async date => renderToStaticMarkup(await load(path.join(root, "src/app/book/page.tsx")).default({ searchParams: Promise.resolve({ date }) })),
-    renderMonth: async month => renderToStaticMarkup(await load(path.join(root, "src/components/MonthDensityCalendar.tsx")).default({ month })),
+    renderBook: async (date, options) => renderToStaticMarkup(await load(path.join(root, "src/app/book/page.tsx")).default({ searchParams: Promise.resolve({ date, ...options }) })),
+    renderDone: async options => renderToStaticMarkup(await load(path.join(root, "src/app/book/done/page.tsx")).default({ searchParams: Promise.resolve(options) })),
+    renderManage: async (id, token, timeError) => renderToStaticMarkup(await load(path.join(root, "src/app/title/[id]/page.tsx")).default({ params: Promise.resolve({ id }), searchParams: Promise.resolve({ token, timeError }) })),
+    renderMonth: async (month, limitToBookingWindow = true) => renderToStaticMarkup(await load(path.join(root, "src/components/MonthDensityCalendar.tsx")).default({ month, limitToBookingWindow })),
     renderSchedule: async () => renderToStaticMarkup(await load(path.join(root, "src/app/admin/(protected)/schedule/page.tsx")).default({ searchParams: Promise.resolve({}) })),
     signOut: () => { signedIn = false; },
   };
 }
+
+test("the private dashboard displays the usable gap and collisions without double-counting public hours", async () => {
+  const env = setup();
+  function add(id, date, startTime, endTime) {
+    env.records.set(id, { date, startTime, endTime, source: 'owner', status: 'approved', title: 'private-' + id, approveToken: 'do-not-show' });
+  }
+  add('work', '2026-10-01', '09:50', '18:50');
+  add('practice', '2026-10-01', '12:10', '13:00');
+  add('lesson', '2026-10-01', '14:00', '14:50');
+  add('next', '2026-10-01', '18:50', '19:20');
+  const html = await env.renderDashboard();
+  assert.match(html, /今から何ができる/);
+  assert.match(html, /Cubase · 25分/);
+  assert.match(html, /09:35/);
+  assert.match(html, /予定が重なっています（2件）/);
+  assert.match(html, /private-practice/);
+  assert.doesNotMatch(html, /do-not-show/);
+  const month = await env.renderMonth('2026-10');
+  assert.match(month, /予定あり（約9.5時間）/);
+  assert.doesNotMatch(month, /private-|今から何ができる|do-not-show/);
+  env.signOut();
+  await assert.rejects(env.renderDashboard(), /REDIRECT:\/admin\/login/);
+});
+
+test("day occupancy merges overlapping carryovers and ignores an exact midnight end", () => {
+  const env = setup();
+  const { minutesByDate, conflicts } = env.bookings.calendarOccupancy([
+    { date: "2026-09-30", startTime: "23:30", endTime: "01:00" },
+    { date: "2026-10-01", startTime: "00:10", endTime: "00:50" },
+    { date: "2026-10-01", startTime: "00:30", endTime: "02:00" },
+    { date: "2026-10-01", startTime: "23:00", endTime: "00:00" },
+  ]);
+  assert.equal(minutesByDate.get("2026-09-30"), 30);
+  assert.equal(minutesByDate.get("2026-10-01"), 180);
+  assert.equal(minutesByDate.has("2026-10-02"), false);
+  assert.equal(conflicts.length, 2);
+});
 
 test("owner titles default to private; publishing and hiding control both public pages", async () => {
   const env = setup();
@@ -243,4 +287,50 @@ test("a partially specified time or a blank standard schedule is rejected", asyn
   form.set("startTime", "10:00");
   await assert.rejects(env.actions.createOwnerScheduleBlocks(form), /error=time/);
   assert.equal(env.records.size, 0);
+});
+
+test("only dates and start times inside the visitor window are offered", async () => {
+  const env = setup();
+  const date = env.date.todayInJapan();
+  for (const day of ["2026-09-30", "2027-10-02"]) {
+    assert.doesNotMatch(await env.renderMonth(day.slice(0, 7)), new RegExp("date=" + day));
+    assert.match(await env.renderMonth(day.slice(0, 7), false), new RegExp("date=" + day));
+    assert.doesNotMatch(await env.renderDay(day), /この日の予約を申請する/);
+    assert.doesNotMatch(await env.renderBook(day), /name="startTime"/);
+  }
+  const starts = (await env.renderBook(date)).match(/name="startTime"[^>]*>(.*?)<\/select>/)?.[1];
+  assert.doesNotMatch(starts, /09:00/);
+  assert.match(starts, /09:30/);
+  const form = new FormData();
+  for (const [key, value] of Object.entries({ date, startTime: "09:00", endTime: "09:30", name: "Guest", message: "meeting" })) form.set(key, value);
+  await assert.rejects(env.actions.submitBookingRequest(form), /REDIRECT:.*error=expired/);
+  assert.equal(env.records.size, 0);
+});
+
+test("overnight preview, day view, receipt and status page agree; no email is required to check status", async () => {
+  const env = setup();
+  const date = env.date.todayInJapan();
+  const range = { date, start: "23:00", end: "00:30" };
+  assert.match(await env.renderBook(date, range), /23:00〜翌日 00:30（1時間30分）/);
+  const booking = await env.bookings.createBookingRequest({
+    date, startTime: range.start, endTime: range.end, name: "Guest", email: "",
+    message: "meeting", title: "", titlePublicAllowed: false,
+  });
+  const { id, titleToken } = booking;
+  assert.match(await env.renderDay(date), /予約済み<\/span><span[^>]*><span[^>]*>23:00〜翌日 00:30<\/span>/);
+  assert.match(await env.renderDay(env.date.addDays(date, 1)), /00:00〜00:30<\/span><span[^>]*>前日から/);
+  const done = await env.renderDone({ ...range, id, titleToken });
+  assert.match(done, /23:00〜翌日 00:30/);
+  assert.match(done, /メールアドレスを入力された方/);
+  assert.match(done, /申請状況を確認する/);
+  assert.match(await env.renderManage(id, titleToken), /申請状況　承認待ち/);
+  await env.bookings.setBookingStatus(id, "approved");
+  const manage = await env.renderManage(id, titleToken);
+  assert.match(manage, /申請状況　予約確定/);
+  assert.match(manage, /23:00〜翌日 00:30（1時間30分）/);
+  await env.bookings.createOwnerBlock({ date: env.date.addDays(date, 1), startTime: "", endTime: "", label: "CLOSED", blocksWholeDay: true });
+  const form = new FormData();
+  for (const [key, value] of Object.entries({ token: titleToken, newStartTime: "23:00", newEndTime: "01:00" })) form.set(key, value);
+  await assert.rejects(env.actions.requestTimeChange(id, form), /REDIRECT:.*timeError=closed/);
+  assert.match(await env.renderManage(id, titleToken, "closed"), /終日受付停止/);
 });

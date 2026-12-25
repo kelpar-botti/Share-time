@@ -11,3 +11,6 @@ export function createShiftSyncHandler(options: {
   }) => Promise<unknown>;
   clock?: () => Date | string;
 }): (request: Request) => Promise<Response>;
+
+export function createShiftRefreshHandler(options: Parameters<typeof createShiftSyncHandler>[0]):
+  (request: Request, period: string) => Promise<Response>;

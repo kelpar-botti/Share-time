@@ -20,13 +20,14 @@ import { RangeUnavailableError } from "./day-availability/closure.mjs";
 import {
   daysFromToday,
   enumerateDates,
+  formatTimeRange,
   generateTimeOptions,
   getWeekday,
   isValidDateString,
   isValidTimeString,
-  MAX_DAYS_AHEAD,
   MAX_SCHEDULE_RANGE_DAYS,
   OWNER_MAX_DAYS_AHEAD,
+  visitorStartTimes,
 } from "./date";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -83,11 +84,6 @@ export async function submitBookingRequest(formData: FormData): Promise<void> {
   if (!isValidDateString(date)) {
     redirect("/");
   }
-  const offset = daysFromToday(date);
-  if (offset < 0 || offset > MAX_DAYS_AHEAD) {
-    redirect("/");
-  }
-
   const validTimes = new Set(generateTimeOptions());
   if (
     !isValidTimeString(startTime) ||
@@ -99,6 +95,9 @@ export async function submitBookingRequest(formData: FormData): Promise<void> {
   }
   if (startTime === endTime) {
     backToForm("range");
+  }
+  if (!visitorStartTimes(date).includes(startTime)) {
+    backToForm("expired");
   }
 
   if (!name || !message) {
@@ -123,7 +122,7 @@ export async function submitBookingRequest(formData: FormData): Promise<void> {
   try {
     booking = await createBookingRequest({ date, startTime, endTime, name, email, message, title, titlePublicAllowed });
   } catch (error) {
-    if (error instanceof RangeUnavailableError) backToForm(error.code === "closed" ? "closed" : "taken");
+    if (error instanceof RangeUnavailableError) backToForm(error.code);
     throw error;
   }
   await sendEmailSafely(() => sendBookingRequestEmail(booking));
@@ -212,13 +211,15 @@ export async function requestTimeChange(id: string, formData: FormData): Promise
       not_approved: "invalid",
       same_time: "same",
       taken: "taken",
+      closed: "closed",
+      expired: "expired",
     };
     backTo(errorParam[result.reason]);
     return;
   }
 
   if (before) {
-    const previousRange = `${before.startTime}〜${before.endTime}`;
+    const previousRange = formatTimeRange(before.startTime, before.endTime);
     await sendEmailSafely(() => sendBookingChangeRequestEmail(result.booking, previousRange));
   }
 

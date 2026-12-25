@@ -1,7 +1,9 @@
 import Link from "next/link";
+import BookingTimeFields from "@/components/BookingTimeFields";
+import SubmitButton from "@/components/SubmitButton";
 import { getBookingByTitleToken } from "@/lib/bookings";
 import { requestTimeChange, updateMyTitlePublicAllowed } from "@/lib/actions";
-import { formatJapaneseDate, generateTimeOptions } from "@/lib/date";
+import { formatJapaneseDate, formatTimeRange, visitorChangeOptions } from "@/lib/date";
 
 type Props = {
   params: Promise<{ id: string }>;
@@ -12,6 +14,15 @@ const TIME_ERROR_MESSAGES: Record<string, string> = {
   invalid: "開始時刻・終了時刻を正しく選択してください。",
   same: "現在と同じ時間、または開始時刻と終了時刻が同じです。時間を変えてください。",
   taken: "その時間帯は他の予約と重なっています。別の時間をお選びください。",
+  closed: "選択した日程に終日受付停止の日が含まれています。受付停止の日を含む変更はできません。",
+  expired: "変更できる時間を過ぎています。受付時間内の時刻をお選びください。",
+};
+
+const STATUS_LABELS = {
+  pending: "承認待ち",
+  approved: "予約確定",
+  rejected: "見送り",
+  cancelled: "キャンセル済み",
 };
 
 const STATUS_NOTES: Record<string, string> = {
@@ -47,14 +58,15 @@ export default async function ManageBookingPage({ params, searchParams }: Props)
     return <InvalidLink />;
   }
 
-  const times = generateTimeOptions();
+  const { starts, ongoingEnds } = visitorChangeOptions(booking);
   const timeErrorMessage = timeError ? TIME_ERROR_MESSAGES[timeError] : undefined;
 
   return (
     <main className="mx-auto w-full max-w-md flex-1 px-4 py-16">
       <h1 className="text-xl font-bold mb-2">予約の管理</h1>
-      <p className="text-gray-600 mb-1">
-        {formatJapaneseDate(booking.date)} {booking.startTime}〜{booking.endTime}
+      <p className="mb-2 font-semibold text-blue-800">申請状況　{STATUS_LABELS[booking.status]}</p>
+      <p className="text-gray-600 mb-4">
+        {formatJapaneseDate(booking.date)} {formatTimeRange(booking.startTime, booking.endTime)}
       </p>
       {booking.title && <p className="text-gray-600 mb-6">予定名: {booking.title}</p>}
 
@@ -69,7 +81,7 @@ export default async function ManageBookingPage({ params, searchParams }: Props)
                   : "border-gray-200 bg-gray-50 text-gray-600"
               }`}
             >
-              現在の設定: {booking.titlePublicAllowed ? "この予定名は公開されています" : "この予定名は非公開です"}
+              {booking.titlePublic ? "この予定名は公開されています" : booking.titlePublicAllowed ? "公開を許可していますが、管理者が非表示にしています" : "この予定名は非公開です"}
             </p>
             <form action={updateMyTitlePublicAllowed.bind(null, id)}>
               <input type="hidden" name="token" value={token} />
@@ -95,73 +107,38 @@ export default async function ManageBookingPage({ params, searchParams }: Props)
       <section>
         <h2 className="text-sm font-semibold text-gray-700 mb-2">予約時間を変更する</h2>
 
-        {timeUpdated && (
+        {timeUpdated && booking.status === "pending" && (
           <p className="mb-3 text-sm rounded border border-green-200 bg-green-50 text-green-700 px-3 py-2">
             変更を受け付けました。管理者の再承認をお待ちください。
           </p>
         )}
         {timeErrorMessage && (
-          <p className="mb-3 text-sm rounded border border-red-200 bg-red-50 text-red-700 px-3 py-2">
+          <p role="alert" className="mb-3 text-sm rounded border border-red-200 bg-red-50 text-red-700 px-3 py-2">
             {timeErrorMessage}
           </p>
         )}
 
-        {booking.status === "approved" ? (
+        {booking.status === "approved" && starts.length > 0 ? (
           <>
             <p className="text-xs text-gray-500 mb-3">
-              延長・短縮のどちらも可能です。変更すると一度「承認待ち」に戻り、管理者の再承認が必要になります（再承認・却下のいずれもメールで管理者に通知されます）。
+              延長・短縮のどちらも可能です。変更すると「承認待ち」に戻り、管理者の再承認が必要になります。
             </p>
             <form action={requestTimeChange.bind(null, id)} className="space-y-3">
               <input type="hidden" name="token" value={token} />
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="newStartTime" className="block text-xs text-gray-500 mb-1">
-                    新しい開始時刻
-                  </label>
-                  <select
-                    id="newStartTime"
-                    name="newStartTime"
-                    required
-                    defaultValue={booking.startTime}
-                    className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm"
-                  >
-                    {times.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="newEndTime" className="block text-xs text-gray-500 mb-1">
-                    新しい終了時刻
-                  </label>
-                  <select
-                    id="newEndTime"
-                    name="newEndTime"
-                    required
-                    defaultValue={booking.endTime}
-                    className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm"
-                  >
-                    {times.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <button
-                type="submit"
-                className="w-full bg-gray-900 text-white rounded px-4 py-2.5 font-medium hover:bg-gray-800 transition"
-              >
-                この時間に変更を申請する
-              </button>
+              <BookingTimeFields
+                key={booking.updatedAt}
+                starts={starts}
+                initialStart={booking.startTime}
+                initialEnd={booking.endTime}
+                ongoingEnds={ongoingEnds}
+                changing
+              />
+              <SubmitButton pendingLabel="申請中…">この時間に変更を申請する</SubmitButton>
             </form>
           </>
         ) : (
           <p className="text-gray-400 text-sm">
-            {STATUS_NOTES[booking.status] ?? "現在、時間の変更はできません。"}
+            {STATUS_NOTES[booking.status] ?? "この予約の変更受付は終了しました。"}
           </p>
         )}
       </section>

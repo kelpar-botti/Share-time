@@ -6,34 +6,34 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint",
+    "lint": "eslint src next.config.ts eslint.config.mjs postcss.config.mjs",
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
-    "@holiday-jp/holiday_jp": "^2.5.1",
-    "firebase-admin": "^14.5.0",
-    "next": "15.5.28",
+    "@holiday-jp/holiday_jp": "^2.5.2",
+    "firebase-admin": "^14.7.0",
+    "next": "15.5.31",
     "next-auth": "^5.0.0-beta.32",
-    "nodemailer": "^10.1.7",
+    "nodemailer": "^10.6.11",
     "react": "19.2.9",
     "react-dom": "19.2.9",
     "server-only": "^0.0.1",
     "cheerio": "1.2.0"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4",
-    "@types/node": "^20",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^22.20.8",
+    "@types/react": "~19.2.18",
+    "@types/react-dom": "~19.2.3",
     "eslint": "^9",
-    "eslint-config-next": "15.5.28",
-    "tailwindcss": "^4",
+    "eslint-config-next": "15.5.31",
+    "tailwindcss": "^4.3.5",
     "typescript": "^5"
   },
   "overrides": {
     "nodemailer": "$nodemailer",
-    "postcss": "8.5.31",
-    "sharp": "0.35.5"
+    "postcss": "8.5.35",
+    "sharp": "0.35.6"
   },
   "engines": {
     "node": "22.x"

@@ -2,7 +2,7 @@ import "server-only";
 import { randomBytes } from "crypto";
 import type { DocumentSnapshot, QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { getDb } from "./firebase-admin";
-import { addDays, crossesMidnight, timeToMinutes, toAbsoluteMinutes } from "./date";
+import { addDays, crossesMidnight, timeToMinutes, toAbsoluteMinutes, visitorChangeOptions, visitorStartTimes } from "./date";
 import type { Booking, BookingSource, BookingStatus } from "./types";
 import {
   getDayAvailabilityRange,
@@ -76,6 +76,29 @@ export function splitBookingMinutesByDate(b: TimeRangeLike & { timeUnspecified?:
     { date: b.date, minutes: 24 * 60 - timeToMinutes(b.startTime) },
     { date: addDays(b.date, 1), minutes: timeToMinutes(b.endTime) },
   ];
+}
+
+/** A commitment imported from another calendar can overlap existing plans.
+ * Measure the union per day and flag the actual collisions for the owner. */
+export function calendarOccupancy(active: Booking[]) {
+  const minutesByDate = new Map<string, number>();
+  const conflicts: { date: string; first: Booking; second: Booking }[] = [];
+  const segments = active.flatMap(booking => splitBookingMinutesByDate(booking)
+    .filter(part => part.minutes > 0)
+    .map(({ date, minutes }) => {
+      const start = date === booking.date ? timeToMinutes(booking.startTime) : 0;
+      return { date, start, end: start + minutes, booking };
+    })).sort((a, b) => a.date.localeCompare(b.date) || a.start - b.start);
+  let last: typeof segments[number] | undefined;
+  for (const segment of segments) {
+    const { date, start, end } = segment;
+    if (last && last.date !== date) last = undefined;
+    if (last && last.end > start) conflicts.push({ date, first: last.booking, second: segment.booking });
+    const extra = Math.max(0, end - Math.max(start, last?.end ?? 0));
+    minutesByDate.set(date, (minutesByDate.get(date) ?? 0) + extra);
+    if (!last || end > last.end) last = segment;
+  }
+  return { minutesByDate, conflicts };
 }
 
 /**
@@ -193,6 +216,7 @@ export async function createBookingRequest(input: {
     updatedAt: now,
   };
   await getDb().runTransaction(async (transaction) => {
+    if (!visitorStartTimes(input.date).includes(input.startTime)) throw new RangeUnavailableError("expired");
     const guards = await readVisitorRangeGuard({ transaction, db: getDb(), range: input });
     touchVisitorRangeGuard(transaction, guards, now);
     transaction.set(ref, data);
@@ -403,7 +427,7 @@ export async function setTitlePublicAllowedByToken(
 
 type UpdateBookingTimeResult =
   | { ok: true; booking: Booking }
-  | { ok: false; reason: "not_found" | "invalid_token" | "not_approved" | "same_time" | "taken" };
+  | { ok: false; reason: "not_found" | "invalid_token" | "not_approved" | "same_time" | RangeUnavailableError["code"] };
 
 /**
  * The requester extending or shortening their own already-approved booking
@@ -434,12 +458,16 @@ export async function updateBookingTimeByToken(
     if (startTime === endTime || (startTime === data.startTime && endTime === data.endTime)) {
       return { ok: false, reason: "same_time" };
     }
+    const { starts, ongoingEnds } = visitorChangeOptions(data as TimeRangeLike);
+    if (!starts.includes(startTime) || (ongoingEnds.length && startTime === data.startTime && !ongoingEnds.includes(endTime))) {
+      return { ok: false, reason: "expired" };
+    }
 
     let guards;
     try {
       guards = await readVisitorRangeGuard({ transaction, db, range: { date: data.date, startTime, endTime }, excludeBookingId: id });
     } catch (error) {
-      if (error instanceof RangeUnavailableError) return { ok: false, reason: "taken" };
+      if (error instanceof RangeUnavailableError) return { ok: false, reason: error.code };
       throw error;
     }
 

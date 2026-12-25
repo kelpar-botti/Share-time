@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { AdminLoginLink } from "@/components/AdminLoginLink";
-import { formatJapaneseDate, isValidDateString, isValidTimeString } from "@/lib/date";
+import { formatJapaneseDate, formatTimeRange, isValidDateString, isValidTimeString } from "@/lib/date";
 
 type Props = {
   searchParams: Promise<{ date?: string; start?: string; end?: string; id?: string; titleToken?: string }>;
@@ -8,7 +8,7 @@ type Props = {
 
 export default async function BookDonePage({ searchParams }: Props) {
   const { date, start, end, id, titleToken } = await searchParams;
-  const hasRange = isValidDateString(date) && isValidTimeString(start) && isValidTimeString(end);
+  const hasRange = isValidDateString(date) && isValidTimeString(start) && isValidTimeString(end) && start !== end;
   const hasManageLink = !!id && !!titleToken;
 
   return (
@@ -17,24 +17,25 @@ export default async function BookDonePage({ searchParams }: Props) {
       <h1 className="text-xl font-bold mb-2">予約申請を受け付けました</h1>
       {hasRange && (
         <p className="text-gray-600 mb-6">
-          {formatJapaneseDate(date)} {start}〜{end}
+          {formatJapaneseDate(date)} {formatTimeRange(start, end)}
         </p>
       )}
       <p className="text-gray-600 mb-8">
-        管理者が確認し、承認されるとご予約が確定します。確定・見送りの結果はメールでお知らせします。
+        管理者が承認すると予約が確定します。メールアドレスを入力された方には、結果をメールでもお知らせします。
       </p>
 
       {hasManageLink && (
-        <p className="text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded px-3 py-3 mb-8 text-left">
-          予定名の公開・非公開はいつでも変更できます。このページを閉じると再表示できないので、必要な場合はリンクを保存してください:
-          <br />
+        <div className="surface mb-8 p-4">
           <Link
-            href={`/title/${id}?token=${titleToken}`}
-            className="text-blue-600 hover:underline break-all"
+            href={`/title/${encodeURIComponent(id)}?token=${encodeURIComponent(titleToken)}`}
+            className="button-primary w-full"
           >
-            {`/title/${id}?token=${titleToken}`}
+            申請状況を確認する
           </Link>
-        </p>
+          <p className="mt-3 text-left text-sm leading-relaxed text-slate-600">
+            メールを登録されていない方も、リンク先で結果を確認できます。予約を変更できるご本人専用のページです。ブックマークに保存し、他の方には共有しないでください。
+          </p>
+        </div>
       )}
 
       <Link

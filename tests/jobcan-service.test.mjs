@@ -334,3 +334,174 @@ test('an expired previous worker lease can be replaced and successfully complete
   assert.equal(env.records.has(LOCK_PATH), false);
   assert.equal(env.records.get(STATE_PATH).lastNotificationId, 'gmail_1');
 });
+
+function octoberShifts(days, startTime = '17:00') {
+  const snapshot = monthSnapshot();
+  snapshot.shifts = days.map(day => ({ date: snapshot.coveredDates[day - 1], startTime, endTime: '22:00' }));
+  return snapshot;
+}
+
+function importedByDate(env) {
+  return new Map([...env.records.values()]
+    .filter(data => data.syncProvider === 'jobcan' && data.syncOwnerKey === OWNER_KEY && data.source === 'owner')
+    .map(data => [data.date, data]));
+}
+
+test('refresh accepts only this and next JST month, previews without a lease, and handles New Year', async () => {
+  const env = setup();
+  env.setTime('2026-12-31T15:00:00Z'); // Jan 1 in Japan.
+  const fetched = [];
+  const service = env.service(async month => { fetched.push(month); return monthSnapshot(month); });
+  for (const month of [undefined, '', '2026-12', '2027-03', '2027-1', '2027-13']) {
+    await assert.rejects(service.refresh({ month }));
+  }
+  await assert.rejects(service.refresh({ month: '2027-01', dryRun: 'false' }));
+  assert.deepEqual(fetched, []);
+  for (const month of ['2027-01', '2027-02']) {
+    const result = await service.refresh({ month, dryRun: true });
+    assert.equal(result.ok, true);
+    assert.equal(result.month, month);
+    assert.equal(result.persisted, false);
+    assert.equal(result.dryRun, true);
+    assert.equal(result.created, 1);
+    assert.deepEqual(result.shifts, monthSnapshot(month).shifts);
+  }
+  assert.deepEqual(fetched, ['2027-01', '2027-02']);
+  assert.equal(env.committedWrites, 0);
+  assert.equal(env.records.size, 0);
+});
+
+test('refresh runs independently per month without a mail notification or advancing the Gmail cursor', async () => {
+  const env = setup();
+  const fetched = [];
+  const service = env.service(async month => {
+    fetched.push(month);
+    assert.ok(env.records.get(`shiftSyncLocks/${OWNER_KEY}_${month}`)?.token);
+    return monthSnapshot(month);
+  });
+  for (const month of ['2026-10', '2026-11']) {
+    const result = await service.refresh({ month });
+    assert.equal(result.month, month);
+    assert.equal(result.ok, true);
+    assert.equal(result.persisted, true);
+    assert.equal(result.created, 1);
+    assert.equal(result.conflicts, 0);
+    assert.doesNotMatch(JSON.stringify(result), /shifts|approveToken|rejectToken|syncOwnerKey|owner@example/);
+    assert.equal(env.records.has(`shiftSyncLocks/${OWNER_KEY}_${month}`), false);
+    assert.equal(env.records.has(`shiftSyncState/${OWNER_KEY}_${month}`), false);
+  }
+  assert.deepEqual(fetched, ['2026-10', '2026-11']);
+  assert.deepEqual([...importedByDate(env).keys()].sort(), ['2026-10-20', '2026-11-20']);
+  assert.equal((await service.sync({ notification: mail() })).unchanged, 1);
+  const previous = structuredClone(env.records.get(STATE_PATH));
+  const duplicate = await service.refresh({ month: '2026-10' });
+  assert.equal(duplicate.unchanged, 1);
+  assert.deepEqual(env.records.get(STATE_PATH), previous);
+  assert.equal((await service.sync({ notification: mail() })).reason, 'already_processed');
+});
+
+test('refresh and email-triggered sync share the same lease in both directions', async () => {
+  const env = setup();
+  let unexpectedFetches = 0;
+  const contender = env.service(async () => { unexpectedFetches++; return monthSnapshot(); });
+  const service = env.service(async () => {
+    await assert.rejects(contender.sync({ notification: mail() }), BusyError);
+    await assert.rejects(contender.refresh({ month: '2026-10' }), BusyError);
+    return monthSnapshot();
+  });
+  await service.refresh({ month: '2026-10' });
+  await service.sync({ notification: mail() });
+  assert.equal(unexpectedFetches, 0);
+  assert.equal(env.records.has(LOCK_PATH), false);
+});
+
+test('refresh rejects a mismatched or incomplete month even in preview and releases its lease', async () => {
+  for (const dryRun of [true, false]) {
+    for (const snapshot of [monthSnapshot('2026-11'), { ...monthSnapshot(), complete: false }]) {
+      const env = setup();
+      const service = env.service(async () => snapshot);
+      await assert.rejects(service.refresh({ month: '2026-10', dryRun }));
+      assert.equal(env.records.size, 0);
+      if (dryRun) assert.equal(env.committedWrites, 0);
+    }
+  }
+});
+
+test('refresh cannot commit or release a replacement lease after losing its own', async () => {
+  const env = setup();
+  const replacement = { token: 'other-worker', expiresAt: '2026-10-15T00:10:00Z' };
+  const service = env.service(async () => {
+    env.records.set(LOCK_PATH, replacement);
+    return monthSnapshot();
+  });
+  await assert.rejects(service.refresh({ month: '2026-10' }), LostLeaseError);
+  assert.deepEqual([...env.records], [[LOCK_PATH, replacement]]);
+});
+
+test('refresh corrects the last seven days including the boundary and never rewrites older history', async () => {
+  const env = setup();
+  env.setTime('2026-10-01T00:00:00+09:00');
+  await env.service(async () => octoberShifts([6, 7, 8, 9, 20, 21])).sync({ notification: mail() });
+  const before = structuredClone(importedByDate(env));
+  const cursor = structuredClone(env.records.get(STATE_PATH));
+  env.setTime('2026-10-14T15:00:00Z'); // Oct 15 JST: include Oct 8, exclude Oct 7.
+  const service = env.service(async () => octoberShifts([5, 6, 8, 10, 20, 21], '16:00'));
+  const result = await service.refresh({ month: '2026-10' });
+  const after = importedByDate(env);
+  assert.equal(after.has('2026-10-05'), false);
+  assert.deepEqual(after.get('2026-10-06'), before.get('2026-10-06'));
+  assert.deepEqual(after.get('2026-10-07'), before.get('2026-10-07'));
+  assert.equal(after.get('2026-10-08').startTime, '16:00');
+  assert.equal(after.get('2026-10-09').status, 'cancelled');
+  assert.equal(after.get('2026-10-10').status, 'approved');
+  assert.equal(after.get('2026-10-20').startTime, '16:00');
+  assert.equal(result.created, 1);
+  assert.equal(result.updated, 3);
+  assert.equal(result.cancelled, 1);
+  assert.deepEqual(env.records.get(STATE_PATH), cursor);
+});
+
+test('refresh rejects a complete wipe or three removals out of five future dates without partial edits', async () => {
+  for (const [initial, received] of [
+    [[20], []],
+    // Old dates must not dilute the future-only denominator. Reject the new shift and edits too.
+    [[8, 9, 10, 20, 21, 22, 23, 24], [8, 9, 10, 20, 21, 25]],
+  ]) {
+    const env = setup();
+    env.setTime('2026-10-01T00:00:00+09:00');
+    await env.service(async () => octoberShifts(initial)).sync({ notification: mail() });
+    env.setTime(INITIAL_NOW);
+    const before = structuredClone(env.records);
+    const service = env.service(async () => octoberShifts(received, '16:00'));
+    await assert.rejects(service.refresh({ month: '2026-10' }));
+    assert.deepEqual(env.records, before);
+  }
+});
+
+test('refresh allows exactly half of six future dates or fewer than three removals while retaining a shift', async () => {
+  for (const [initial, received] of [
+    [[20, 21, 22, 23, 24, 25], [20, 21, 22]],
+    [[20, 21, 22], [20]],
+  ]) {
+    const env = setup();
+    await env.service(async () => octoberShifts(initial)).sync({ notification: mail() });
+    const result = await env.service(async () => octoberShifts(received)).refresh({ month: '2026-10' });
+    assert.equal(result.cancelled, initial.length - received.length);
+    const imported = [...importedByDate(env).values()];
+    assert.equal(imported.filter(booking => booking.status === 'approved').length, received.length);
+  }
+});
+
+test('refresh reports overlapping visitor and manual owner bookings while preserving both', async () => {
+  const env = setup();
+  const range = { date: '2026-10-20', startTime: '18:00', endTime: '19:00' };
+  const others = [
+    ['bookings/visitor', { ...range, source: 'visitor', status: 'pending', name: 'PRIVATE_GUEST' }],
+    ['bookings/manual', { ...range, source: 'owner', status: 'approved', name: 'PRIVATE_OWNER' }],
+  ];
+  for (const [path, booking] of others) env.records.set(path, structuredClone(booking));
+  const result = await env.service(async () => monthSnapshot()).refresh({ month: '2026-10' });
+  for (const [path, booking] of others) assert.deepEqual(env.records.get(path), booking);
+  assert.equal(result.conflicts, 2);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE_GUEST|PRIVATE_OWNER|bookingId/);
+});

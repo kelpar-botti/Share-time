@@ -10,6 +10,10 @@ import * as closure from '../src/lib/day-availability/closure.mjs';
 
 function setup() {
   const records = new Map();
+  let now = Date.parse('2026-10-15T00:00:00Z');
+  class TestDate extends Date {
+    static now() { return now; }
+  }
   const clone = value => value === undefined ? undefined : structuredClone(value);
   let sequence = 0; let queue = Promise.resolve(); let attempts = 0;
   const snapshot = ref => ({ id: ref.id, exists: records.has(ref.path), data: () => clone(records.get(ref.path)) });
@@ -72,12 +76,13 @@ function setup() {
       if (id.startsWith('.')) return load(path.resolve(path.dirname(filename), id) + '.ts');
       return nativeRequire(id);
     };
-    vm.runInNewContext(`(function(require,module,exports) { ${output}\n})`, { Date, console, process: { env: { ADMIN_EMAIL: 'owner@example.test' } } }, { filename })(imports, loadedModule, loadedModule.exports);
+    vm.runInNewContext(`(function(require,module,exports) { ${output}\n})`, { Date: TestDate, console, process: { env: { ADMIN_EMAIL: 'owner@example.test' } } }, { filename })(imports, loadedModule, loadedModule.exports);
     return loadedModule.exports;
   }
   return {
     records, db, get attempts() { return attempts; },
-    service: closure.createClosureService({ db, ownerEmail: 'owner@example.test', clock: () => '2026-10-15T00:00:00Z' }),
+    setTime: value => { now = Date.parse(value); },
+    service: closure.createClosureService({ db, ownerEmail: 'owner@example.test', clock: () => new Date(now) }),
     bookings: load(path.join(root, 'src/lib/bookings.ts')),
   };
 }
@@ -137,7 +142,7 @@ test('existing pending reservations remain approvable; new time changes cannot b
   assert.equal((await env.bookings.respondToBookingByToken(booking.id, booking.approveToken, 'approve')).ok, true);
   assert.equal(env.records.get(`bookings/${booking.id}`).status, 'approved');
   const result = await env.bookings.updateBookingTimeByToken(booking.id, booking.titleToken, '13:00', '15:00');
-  assert.equal(result.ok, false); assert.equal(result.reason, 'taken');
+  assert.equal(result.ok, false); assert.equal(result.reason, 'closed');
   assert.equal(env.records.get(`bookings/${booking.id}`).endTime, '14:00');
   await env.bookings.setBookingStatus(booking.id, 'cancelled');
   await assert.rejects(env.bookings.setBookingStatus(booking.id, 'approved'), { code: 'closed' });
@@ -147,8 +152,44 @@ test('closed next date refuses overnight resize but permits midnight end', async
   const env = setup(); const booking = await env.bookings.createBookingRequest(request({ startTime: '22:00', endTime: '23:00' }));
   await env.bookings.setBookingStatus(booking.id, 'approved');
   await env.service.setDatesClosed(['2026-10-21'], true);
-  assert.equal((await env.bookings.updateBookingTimeByToken(booking.id, booking.titleToken, '22:00', '00:30')).ok, false);
+  assert.equal((await env.bookings.updateBookingTimeByToken(booking.id, booking.titleToken, '22:00', '00:30')).reason, 'closed');
   assert.equal((await env.bookings.updateBookingTimeByToken(booking.id, booking.titleToken, '22:00', '00:00')).ok, true);
+});
+
+test('new visitor starts reject old dates, elapsed times and starts beyond 365 days at write time', async () => {
+  const env = setup();
+  env.setTime('2026-10-20T13:01:00+09:00');
+  for (const date of ['2026-10-19', '2026-10-20', '2027-10-21']) {
+    await assert.rejects(env.bookings.createBookingRequest(request({ date })), { code: 'expired' });
+  }
+  assert.equal(bookingRecords(env).length, 0);
+  await env.bookings.createBookingRequest(request({ startTime: '13:30' }));
+  await env.bookings.createBookingRequest(request({ date: '2027-10-20' }));
+  assert.equal(bookingRecords(env).length, 2);
+});
+
+test('overnight extensions keep the original start and cannot revive finished visits', async () => {
+  const env = setup();
+  const booking = await env.bookings.createBookingRequest(request({ startTime: '23:00', endTime: '01:00' }));
+  const change = (start, end) => env.bookings.updateBookingTimeByToken(booking.id, booking.titleToken, start, end);
+  await env.bookings.setBookingStatus(booking.id, 'approved');
+  env.setTime('2026-10-21T00:15:00+09:00');
+  assert.equal((await change('22:30', '01:30')).reason, 'expired');
+  assert.equal((await change('23:00', '00:00')).reason, 'expired');
+  assert.equal((await change('23:00', '01:30')).ok, true);
+  await env.bookings.setBookingStatus(booking.id, 'approved');
+  env.setTime('2026-10-21T01:30:00+09:00');
+  assert.equal((await change('23:00', '02:00')).reason, 'expired');
+  assert.equal((await env.bookings.getBooking(booking.id)).status, 'approved');
+});
+
+test('time changes distinguish an occupied slot from a full-day closure', async () => {
+  const env = setup();
+  const booking = await env.bookings.createBookingRequest(request());
+  await env.bookings.setBookingStatus(booking.id, 'approved');
+  await env.bookings.createBookingRequest(request({ startTime: '14:00', endTime: '14:30' }));
+  const result = await env.bookings.updateBookingTimeByToken(booking.id, booking.titleToken, '13:00', '14:30');
+  assert.equal(result.reason, 'taken');
 });
 
 test('booking transaction retries and refuses when date closes between guard read and write', async () => {
